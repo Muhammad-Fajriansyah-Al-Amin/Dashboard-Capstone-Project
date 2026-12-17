@@ -37,7 +37,7 @@ from utils.wrangling import (
 
 
 # ---------------------------------------------------------------------------
-# 1. Konfigurasi Halaman, State Tema (Light / Dark), & CSS Override UI
+# 1. Konfigurasi Halaman, State Tema (Light / Dark), & CSS Responsif Lintas Rasio
 # ---------------------------------------------------------------------------
 def is_embed_mode() -> bool:
     return str(st.query_params.get("embed", "false")).lower() == "true"
@@ -63,8 +63,13 @@ def _flip_theme() -> None:
     st.session_state["dark_mode_toggle"] = new_val
 
 
+def mark_layout_row(marker_class: str) -> None:
+    """Penanda DOM tak terlihat (0 tinggi) untuk target grid responsif via CSS :has()."""
+    st.markdown(f'<span class="kt-marker {marker_class}" aria-hidden="true"></span>', unsafe_allow_html=True)
+
+
 def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
-    """Override CSS agar header aman, sidebar terpisah, bebas dimming, dan semua teks/widget kontras."""
+    """Override CSS agar responsif di semua perangkat/rasio, bebas dimming, dan kontras tinggi."""
     pal = get_palette(dark_mode)
     if dark_mode:
         canvas_bg = "#0A1410"
@@ -125,11 +130,26 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
         alert_text = "#122B1E"
         code_bg = "rgba(23, 51, 36, 0.08)"
 
-    top_pad = "1.25rem" if embed else "3.85rem"
+    top_pad = "clamp(0.75rem, 2vw, 1.25rem)" if embed else "clamp(3.3rem, 5vh, 3.85rem)"
+    side_pad = "clamp(0.75rem, 2.2vw, 2.2rem)"
+    max_content_w = "100%" if embed else "1560px"
 
     st.markdown(
         f"""
         <style>
+        /* 0. Container Query & fluida lintas rasio (Desktop, Ultrawide, Tablet, Mobile, Embed) */
+        *, *::before, *::after {{
+            box-sizing: border-box;
+        }}
+        html,
+        body,
+        .stApp,
+        [data-testid="stAppViewContainer"],
+        [data-testid="stMain"] {{
+            overflow-x: clip !important;
+            max-width: 100vw !important;
+        }}
+
         /* 1. Ruang aman header atas agar logo K & tombol ganti tema tidak terpotong */
         [data-testid="stDecoration"] {{
             display: none !important;
@@ -143,9 +163,16 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
         .main .block-container,
         .block-container {{
             padding-top: {top_pad} !important;
-            padding-bottom: 2.5rem !important;
+            padding-bottom: clamp(1.5rem, 3vw, 2.5rem) !important;
+            padding-left: {side_pad} !important;
+            padding-right: {side_pad} !important;
             margin-top: 0 !important;
-            max-width: 100% !important;
+            margin-left: auto !important;
+            margin-right: auto !important;
+            width: 100% !important;
+            max-width: {max_content_w} !important;
+            container-type: inline-size;
+            container-name: kt-main;
         }}
         [data-testid="stExpandSidebarButton"],
         [data-testid="collapsedControl"],
@@ -157,6 +184,15 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
         [data-testid="stSidebarCollapseButton"] svg {{
             color: {pal["text"]} !important;
             fill: currentColor !important;
+        }}
+
+        /* Sembunyikan penanda layout tak terlihat tanpa menambah jarak vertikal */
+        [data-testid="stElementContainer"]:has(.kt-marker),
+        div[data-testid="element-container"]:has(.kt-marker) {{
+            display: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            height: 0 !important;
         }}
 
         /* 2. Matikan efek meredup (stale dimming) & flash saat ganti tema */
@@ -183,7 +219,7 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
             transition: none !important;
         }}
 
-        /* 3. Pisahkan sidebar dari background utama & perbaiki kontras kontrol sidebar */
+        /* 3. Pisahkan sidebar dari background utama & aman di layar sentuh sempit */
         section[data-testid="stSidebar"] {{
             background-color: {sidebar_bg} !important;
             border-right: 1px solid {border_line} !important;
@@ -269,6 +305,8 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
             border: 1px solid {border_line} !important;
             border-radius: 8px !important;
             font-weight: 600 !important;
+            max-width: 100% !important;
+            white-space: normal !important;
         }}
         .stApp [data-testid="stDownloadButton"] button:hover,
         .stApp [data-testid="stDownloadButton"] button:focus,
@@ -303,6 +341,8 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
             border: 1px solid {border_line} !important;
             border-radius: 8px !important;
             font-weight: 600 !important;
+            min-height: 40px !important;
+            white-space: nowrap !important;
         }}
         .stApp [data-testid="stMain"] [data-testid="stButton"] button:hover,
         .stApp [data-testid="stMain"] [data-testid="stButton"] button:focus,
@@ -356,6 +396,7 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
         .stApp div[data-baseweb="notification"] *,
         .stApp div[role="alert"] * {{
             color: {alert_text} !important;
+            overflow-wrap: anywhere !important;
         }}
         .stApp [data-testid="stAlertContainer"] svg,
         .stApp [data-testid="stNotification"] svg,
@@ -375,9 +416,10 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
             color: {alert_text} !important;
             border-radius: 4px !important;
             padding: 1px 5px !important;
+            word-break: break-word !important;
         }}
 
-        /* 6. FIX selectbox, multiselect, & dropdown popover (tanpa .stApp agar portal di body ikut kena) */
+        /* 6. FIX selectbox, multiselect, & dropdown popover */
         div[data-baseweb="select"] > div {{
             background-color: {input_bg} !important;
             border: 1px solid {border_line} !important;
@@ -437,7 +479,7 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
             color: {pal["text"]} !important;
         }}
 
-        /* 7. Label widget, slider, caption, & kartu info */
+        /* 7. Label widget, slider, caption, kartu info, & fluida SVG / tabel */
         .stApp [data-testid="stMain"] [data-testid="stWidgetLabel"] p,
         .stApp [data-testid="stThumbValue"],
         .stApp [data-testid="stTickBarMin"],
@@ -447,31 +489,63 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
         .stApp [data-testid="stCaptionContainer"],
         .stApp [data-testid="stCaptionContainer"] p {{
             color: {pal["text_muted"]} !important;
+            line-height: 1.45 !important;
         }}
         .kt-info-card {{
             color: {pal["text"]} !important;
+            max-width: 100% !important;
+            overflow-wrap: anywhere !important;
+        }}
+        .kt-brand-wrap {{
+            display: flex;
+            align-items: center;
+            max-width: 100%;
+        }}
+        .kt-brand-wrap svg {{
+            max-width: 100% !important;
+            height: auto !important;
+            max-height: 38px !important;
+        }}
+        [data-testid="stPlotlyChart"],
+        [data-testid="stPlotlyChart"] > div,
+        .js-plotly-plot,
+        .plot-container,
+        .svg-container {{
+            max-width: 100% !important;
+        }}
+        [data-testid="stDataFrame"] {{
+            max-width: 100% !important;
+            -webkit-overflow-scrolling: touch !important;
         }}
 
-        /* 8. Navigasi tab tunggal (st.radio horizontal bergaya underline tab) */
+        /* 8. Navigasi tab tunggal (st.radio horizontal + scroll sentuh di layar kecil) */
         [data-testid="stMain"] [data-testid="stRadio"] > div[role="radiogroup"] {{
             display: flex !important;
             flex-direction: row !important;
-            flex-wrap: wrap !important;
-            gap: 4px 24px !important;
+            flex-wrap: nowrap !important;
+            gap: 4px clamp(14px, 2vw, 24px) !important;
             border-bottom: 1px solid {border_line} !important;
             padding-bottom: 0 !important;
             margin-bottom: 14px !important;
             background: transparent !important;
+            overflow-x: auto !important;
+            overflow-y: hidden !important;
+            -webkit-overflow-scrolling: touch !important;
+            scrollbar-width: none !important;
+        }}
+        [data-testid="stMain"] [data-testid="stRadio"] > div[role="radiogroup"]::-webkit-scrollbar {{
+            display: none !important;
         }}
         [data-testid="stMain"] [data-testid="stRadio"] label[data-baseweb="radio"] {{
             background: transparent !important;
             border: none !important;
             border-bottom: 2.5px solid transparent !important;
             border-radius: 0 !important;
-            padding: 8px 2px 10px 2px !important;
+            padding: 9px 4px 10px 4px !important;
             margin: 0 !important;
             cursor: pointer !important;
             box-shadow: none !important;
+            flex: 0 0 auto !important;
         }}
         [data-testid="stMain"] [data-testid="stRadio"] label[data-baseweb="radio"] > div:first-child {{
             position: absolute !important;
@@ -484,7 +558,7 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
         }}
         [data-testid="stMain"] [data-testid="stRadio"] label[data-baseweb="radio"] p {{
             color: {nav_inactive} !important;
-            font-size: 0.88rem !important;
+            font-size: clamp(0.80rem, 1.05vw, 0.89rem) !important;
             font-weight: 500 !important;
             margin: 0 !important;
             white-space: nowrap !important;
@@ -509,6 +583,152 @@ def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
         .js-plotly-plot .y2title,
         .js-plotly-plot .legendtext {{
             fill: {chart_text} !important;
+        }}
+
+        /* 10. Grid Responsif Berbasis Lebar Konten Aktual (Container Query kt-main)
+               Otomatis menyesuaikan saat sidebar dibuka/tutup, split-screen, & rotasi layar */
+        div[data-testid="stHorizontalBlock"]:has(.kt-hdr-row) {{
+            display: grid !important;
+            grid-template-columns: minmax(0, 1fr) auto !important;
+            align-items: center !important;
+            gap: 10px 16px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.kt-hdr-row) > [data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(.kt-hdr-row) > [data-testid="column"] {{
+            width: 100% !important;
+            min-width: 0 !important;
+            flex: none !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.kt-hdr-row) > :nth-child(2) {{
+            min-width: 126px !important;
+        }}
+
+        div[data-testid="stHorizontalBlock"]:has(.kt-kpi-row) {{
+            display: grid !important;
+            grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+            gap: 12px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.kt-kpi-row) > [data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(.kt-kpi-row) > [data-testid="column"] {{
+            width: 100% !important;
+            min-width: 0 !important;
+            flex: none !important;
+        }}
+
+        div[data-testid="stHorizontalBlock"]:has(.kt-kpi-3-row) {{
+            display: grid !important;
+            grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+            gap: 12px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.kt-kpi-3-row) > [data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(.kt-kpi-3-row) > [data-testid="column"] {{
+            width: 100% !important;
+            min-width: 0 !important;
+            flex: none !important;
+        }}
+
+        /* Tablet / Laptop split-screen / Sidebar terbuka (konten <= 980px) */
+        @container kt-main (max-width: 980px) {{
+            div[data-testid="stHorizontalBlock"]:has(.kt-kpi-row) {{
+                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair-wide) {{
+                display: grid !important;
+                grid-template-columns: minmax(0, 1fr) !important;
+                gap: 14px !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair-wide) > [data-testid="stColumn"],
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair-wide) > [data-testid="column"] {{
+                width: 100% !important;
+                min-width: 0 !important;
+                flex: none !important;
+            }}
+        }}
+
+        /* Tablet potret / Layar sedang (konten <= 860px) -> tumpuk pasangan grafik */
+        @container kt-main (max-width: 860px) {{
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair) {{
+                display: grid !important;
+                grid-template-columns: minmax(0, 1fr) !important;
+                gap: 14px !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair) > [data-testid="stColumn"],
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair) > [data-testid="column"] {{
+                width: 100% !important;
+                min-width: 0 !important;
+                flex: none !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.kt-kpi-3-row) {{
+                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.kt-kpi-3-row) > :nth-child(3) {{
+                grid-column: 1 / -1 !important;
+            }}
+        }}
+
+        /* Smartphone potret / Embed iframe sempit (konten <= 520px) */
+        @container kt-main (max-width: 520px) {{
+            div[data-testid="stHorizontalBlock"]:has(.kt-kpi-row),
+            div[data-testid="stHorizontalBlock"]:has(.kt-kpi-3-row) {{
+                grid-template-columns: minmax(0, 1fr) !important;
+                gap: 10px !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.kt-kpi-3-row) > :nth-child(3) {{
+                grid-column: auto !important;
+            }}
+            .js-plotly-plot .gtitle {{
+                font-size: 12.5px !important;
+            }}
+        }}
+
+        /* Smartphone ekstra sempit (konten <= 400px) -> tombol tema turun rapi di bawah logo */
+        @container kt-main (max-width: 400px) {{
+            div[data-testid="stHorizontalBlock"]:has(.kt-hdr-row) {{
+                grid-template-columns: minmax(0, 1fr) !important;
+                gap: 8px !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.kt-hdr-row) > :nth-child(2) {{
+                min-width: 0 !important;
+                max-width: 160px !important;
+            }}
+        }}
+
+        /* 11. Media Query pelengkap untuk sidebar mobile, rasio pendek landscape, & browser lama */
+        @media (max-width: 768px) {{
+            section[data-testid="stSidebar"] {{
+                max-width: 86vw !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair),
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair-wide) {{
+                display: grid !important;
+                grid-template-columns: minmax(0, 1fr) !important;
+                gap: 14px !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair) > [data-testid="stColumn"],
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair) > [data-testid="column"],
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair-wide) > [data-testid="stColumn"],
+            div[data-testid="stHorizontalBlock"]:has(.kt-chart-pair-wide) > [data-testid="column"] {{
+                width: 100% !important;
+                min-width: 0 !important;
+                flex: none !important;
+            }}
+        }}
+        @media (max-width: 520px) {{
+            div[data-testid="stHorizontalBlock"]:has(.kt-kpi-row),
+            div[data-testid="stHorizontalBlock"]:has(.kt-kpi-3-row) {{
+                grid-template-columns: minmax(0, 1fr) !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.kt-kpi-3-row) > :nth-child(3) {{
+                grid-column: auto !important;
+            }}
+        }}
+        @media (max-height: 700px) and (orientation: landscape) {{
+            [data-testid="stMainBlockContainer"],
+            .main .block-container,
+            .block-container {{
+                padding-top: {"0.65rem" if embed else "2.85rem"} !important;
+                padding-bottom: 1.25rem !important;
+            }}
         }}
         </style>
         """,
@@ -562,7 +782,7 @@ def apply_kriyatrack_plotly_theme(
     bottom_margin: int | None = None,
     top_margin: int | None = None,
 ) -> go.Figure:
-    """Standarisasi visual Plotly: 6 warna unik, bebas tabrakan judul-legenda, support Light & Dark."""
+    """Standarisasi visual Plotly: 6 warna unik, bebas tabrakan judul-legenda, responsif."""
     pal = get_palette(dark_mode)
     chart_title = "#ECFDF5" if dark_mode else "#122B1E"
     chart_text = "#C3D6CC" if dark_mode else "#3C5549"
@@ -587,10 +807,10 @@ def apply_kriyatrack_plotly_theme(
             xanchor="center",
             x=0.5,
             title_text="",
-            font=dict(color=chart_text, size=11),
+            font=dict(color=chart_text, size=10.5),
             itemwidth=30,
         )
-        t_margin = 52 if existing_title else 28
+        t_margin = 52 if existing_title else 26
         b_margin = 104
     else:
         legend_cfg = dict(
@@ -600,9 +820,9 @@ def apply_kriyatrack_plotly_theme(
             xanchor="right",
             x=1,
             title_text="",
-            font=dict(color=chart_text, size=11),
+            font=dict(color=chart_text, size=10.5),
         )
-        t_margin = 72 if existing_title else 40
+        t_margin = 70 if existing_title else 36
         b_margin = 46
 
     if top_margin is not None:
@@ -612,6 +832,7 @@ def apply_kriyatrack_plotly_theme(
 
     layout_kwargs: dict = dict(
         template="plotly_dark" if dark_mode else "plotly_white",
+        autosize=True,
         height=height,
         colorway=colorway,
         paper_bgcolor=pal["surface"],
@@ -621,11 +842,11 @@ def apply_kriyatrack_plotly_theme(
         hoverlabel=dict(
             bgcolor=pal["hover_bg"],
             bordercolor=pal["hover_border"],
-            font=dict(color=pal["hover_text"], size=12),
+            font=dict(color=pal["hover_text"], size=11.5),
             align="left",
             namelength=-1,
         ),
-        margin=dict(l=24, r=24, t=t_margin, b=b_margin),
+        margin=dict(l=18, r=18, t=t_margin, b=b_margin),
         legend=legend_cfg,
     )
     if existing_title:
@@ -645,8 +866,8 @@ def apply_kriyatrack_plotly_theme(
         gridcolor=pal["grid"],
         zeroline=False,
         linecolor=pal["border"],
-        tickfont=dict(color=chart_text),
-        title_font=dict(color=chart_text),
+        tickfont=dict(color=chart_text, size=11),
+        title_font=dict(color=chart_text, size=11.5),
         automargin=True,
     )
     fig.update_yaxes(
@@ -654,16 +875,16 @@ def apply_kriyatrack_plotly_theme(
         gridcolor=pal["grid"],
         zeroline=False,
         linecolor=pal["border"],
-        tickfont=dict(color=chart_text),
-        title_font=dict(color=chart_text),
+        tickfont=dict(color=chart_text, size=11),
+        title_font=dict(color=chart_text, size=11.5),
         automargin=True,
     )
     # Matikan grid yaxis2 hanya jika benar-benar sumbu kanan overlay, bukan subplot bertumpuk
     if "yaxis2" in fig.layout and fig.layout.yaxis2.overlaying:
         fig.update_layout(
             yaxis2=dict(
-                tickfont=dict(color=chart_text),
-                title_font=dict(color=chart_text),
+                tickfont=dict(color=chart_text, size=11),
+                title_font=dict(color=chart_text, size=11.5),
                 linecolor=pal["border"],
                 showgrid=False,
                 automargin=True,
@@ -684,13 +905,18 @@ def apply_kriyatrack_plotly_theme(
 
 
 def render_plotly(fig: go.Figure, key: str) -> None:
-    """Render Plotly dengan theme=None & modebar hanya muncul saat hover agar judul rapi."""
+    """Render Plotly responsif penuh, modebar hanya saat hover, dan tanpa scrollZoom."""
     st.plotly_chart(
         fig,
         use_container_width=True,
         theme=None,
         key=key,
-        config={"displayModeBar": "hover", "displaylogo": False},
+        config={
+            "displayModeBar": "hover",
+            "displaylogo": False,
+            "responsive": True,
+            "scrollZoom": False,
+        },
     )
 
 
@@ -967,11 +1193,12 @@ df_filtered = apply_filters(df_raw, filters)
 
 
 # ---------------------------------------------------------------------------
-# 7. Header Utama + Toggle Tema Cepat (berguna saat mode ?embed=true)
+# 7. Header Utama + Toggle Tema Cepat (responsif di HP & ?embed=true)
 # ---------------------------------------------------------------------------
 hdr_left, hdr_right = st.columns([5, 1.4], vertical_alignment="center")
 with hdr_left:
-    st.markdown(brand_logo_svg(dark_mode=dark_mode, height=38), unsafe_allow_html=True)
+    mark_layout_row("kt-hdr-row")
+    st.markdown(f'<div class="kt-brand-wrap">{brand_logo_svg(dark_mode=dark_mode, height=38)}</div>', unsafe_allow_html=True)
 with hdr_right:
     btn_label = "Mode Terang" if dark_mode else "Mode Gelap"
     st.button(btn_label, key="quick_theme_btn", use_container_width=True, on_click=_flip_theme)
@@ -991,7 +1218,7 @@ if df_filtered.empty:
 
 
 # ---------------------------------------------------------------------------
-# 8. Baris KPI Ringkas (4 Kartu dengan Ikon Vektor)
+# 8. Baris KPI Ringkas (4 Kartu -> 2x2 di Tablet/Split -> 1 Kolom di HP)
 # ---------------------------------------------------------------------------
 total_rev = float(df_filtered["net_product_revenue"].sum())
 total_orders = int(df_filtered["order_id"].nunique())
@@ -1002,6 +1229,7 @@ repeat_rate = (repeat_buyer_count / buyer_unique * 100.0) if buyer_unique > 0 el
 
 k1, k2, k3, k4 = st.columns(4)
 with k1:
+    mark_layout_row("kt-kpi-row")
     render_kpi_card(
         "Pendapatan Bersih",
         fmt_rupiah(total_rev),
@@ -1042,7 +1270,7 @@ st.markdown("<div style='height:14px'></div>", unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------------------
-# 9. Navigasi Empat Halaman (Hanya Halaman Aktif yang Dirender)
+# 9. Navigasi Empat Halaman (Geser Horizontal Halus di Layar Kecil)
 # ---------------------------------------------------------------------------
 TAB_TREND = "Tren Penjualan & Forecasting"
 TAB_PRODUCT = "Produk Terlaris & Prioritas Stok"
@@ -1119,12 +1347,20 @@ if active_tab == TAB_TREND:
         )
 
     fig_trend.update_layout(yaxis_title="Pendapatan Bersih (Rp)", xaxis_title="Bulan")
-    fig_trend = apply_kriyatrack_plotly_theme(fig_trend, hovermode="x unified", dark_mode=dark_mode, height=390)
+    fig_trend = apply_kriyatrack_plotly_theme(
+        fig_trend,
+        hovermode="x unified",
+        dark_mode=dark_mode,
+        height=390,
+        legend_pos="bottom",
+        bottom_margin=78,
+    )
     render_plotly(fig_trend, key=f"kt_trend_{theme_tag}")
     st.caption(f"Sumber proyeksi: {fc_source}")
 
     c_left, c_right = st.columns([1.3, 1])
     with c_left:
+        mark_layout_row("kt-chart-pair")
         cat_monthly = (
             df_filtered.groupby(["order_month", "category"], as_index=False)["net_product_revenue"]
             .sum()
@@ -1158,7 +1394,7 @@ if active_tab == TAB_TREND:
             dark_mode=dark_mode,
             height=410,
             legend_pos="bottom",
-            bottom_margin=104,
+            bottom_margin=116,
         )
         render_plotly(fig_cat, key=f"kt_cat_{theme_tag}")
 
@@ -1203,6 +1439,7 @@ elif active_tab == TAB_PRODUCT:
 
     p1, p2 = st.columns([1.35, 1])
     with p1:
+        mark_layout_row("kt-chart-pair-wide")
         if top_pareto.empty:
             st.info("Tidak ada data SKU untuk ditampilkan pada grafik Pareto.")
         else:
@@ -1249,7 +1486,7 @@ elif active_tab == TAB_PRODUCT:
                     marker=dict(size=7, color=pal["accent"]),
                     text=[f"{v:.0f}%" for v in top_pareto["cum_pct"]],
                     textposition=cum_text_pos,
-                    textfont=dict(size=10, color=chart_text),
+                    textfont=dict(size=9.5, color=chart_text),
                     cliponaxis=False,
                     hovertemplate="<b>%{x}</b><br>Kumulatif: %{y:.1f}%<extra></extra>",
                 ),
@@ -1279,7 +1516,7 @@ elif active_tab == TAB_PRODUCT:
                         marker_color=pal["primary"],
                         text=prio_df["_label"] if show_bar_labels else None,
                         textposition="outside",
-                        textfont=dict(size=10, color=chart_text),
+                        textfont=dict(size=9.5, color=chart_text),
                         cliponaxis=False,
                         hovertemplate="<b>%{x}</b><br>Omzet: Rp %{customdata:,.0f}<extra></extra>",
                     ),
@@ -1296,7 +1533,7 @@ elif active_tab == TAB_PRODUCT:
                         marker_color=muted_bar,
                         text=supp_df["_label"] if show_bar_labels else None,
                         textposition="outside",
-                        textfont=dict(size=10, color=chart_text),
+                        textfont=dict(size=9.5, color=chart_text),
                         cliponaxis=False,
                         hovertemplate="<b>%{x}</b><br>Omzet: Rp %{customdata:,.0f}<extra></extra>",
                     ),
@@ -1314,7 +1551,7 @@ elif active_tab == TAB_PRODUCT:
                 dark_mode=dark_mode,
                 height=490,
                 legend_pos="bottom",
-                bottom_margin=120,
+                bottom_margin=128,
             )
             fig_pareto.update_yaxes(
                 title_text="Kumulatif",
@@ -1342,7 +1579,7 @@ elif active_tab == TAB_PRODUCT:
             fig_pareto.update_xaxes(
                 categoryorder="array",
                 categoryarray=sku_order,
-                tickangle=-25 if len(sku_order) > 6 else 0,
+                tickangle=-35 if len(sku_order) > 5 else 0,
                 row=2,
                 col=1,
             )
@@ -1383,7 +1620,7 @@ elif active_tab == TAB_PRODUCT:
     disc_df["disc_band"] = pd.cut(
         disc_df["discount_rate"] * 100.0,
         bins=[-0.01, 0.01, 5.0, 10.0, 15.0, 100.0],
-        labels=["0% (Tanpa Diskon)", "1–5%", "6–10%", "11–15%", ">15%"],
+        labels=["Tanpa Diskon", "1–5%", "6–10%", "11–15%", ">15%"],
     )
     disc_summary = (
         disc_df.groupby("disc_band", observed=False, as_index=False)
@@ -1438,6 +1675,7 @@ elif active_tab == TAB_BUNDLE:
     personas = _cached_personas(df_filtered)
     pc1, pc2 = st.columns([1.1, 1.1])
     with pc1:
+        mark_layout_row("kt-chart-pair")
         fig_pers = go.Figure(
             go.Bar(
                 y=personas["persona"].iloc[::-1],
@@ -1459,10 +1697,10 @@ elif active_tab == TAB_BUNDLE:
         )
         for _, prow in personas.iterrows():
             st.markdown(
-                f'<div class="kt-info-card" style="padding:10px 14px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;">'
-                f'<div><div style="font-weight:600;font-size:0.86rem;color:{pal["text"]};">{prow["persona"]}</div>'
+                f'<div class="kt-info-card" style="padding:10px 14px;margin-bottom:8px;display:flex;flex-wrap:wrap;gap:6px 12px;justify-content:space-between;align-items:center;">'
+                f'<div style="min-width:140px;flex:1;"><div style="font-weight:600;font-size:0.86rem;color:{pal["text"]};">{prow["persona"]}</div>'
                 f'<div style="font-size:0.76rem;color:{pal["text_muted"]};">{int(prow["orders"])} order ({prow["share_pct"]:.1f}%)</div></div>'
-                f'<div style="font-weight:700;color:{pal["primary"]};font-size:0.90rem;">{fmt_rupiah(float(prow["avg_value"]))}</div>'
+                f'<div style="font-weight:700;color:{pal["primary"]};font-size:0.90rem;white-space:nowrap;">{fmt_rupiah(float(prow["avg_value"]))}</div>'
                 f'</div>',
                 unsafe_allow_html=True,
             )
@@ -1480,6 +1718,7 @@ elif active_tab == TAB_BUNDLE:
 
     r_left, r_right = st.columns([1.2, 1])
     with r_left:
+        mark_layout_row("kt-chart-pair")
         if rules_filtered.empty:
             st.info("Belum ada pasangan bundling pada ambang Lift dan filter SKU saat ini. Coba turunkan ambang Lift.")
         else:
@@ -1538,9 +1777,9 @@ elif active_tab == TAB_BUNDLE:
                 est_bundle = (float(avg_price_map.get(chosen_sku, 0.0)) + con_total) * 0.95
                 st.markdown(
                     f'<div class="kt-info-card" style="padding:11px 14px;margin-bottom:8px;color:{pal["text"]};">'
-                    f'<div style="font-weight:700;font-size:0.88rem;">{chosen_sku} + {con}</div>'
+                    f'<div style="font-weight:700;font-size:0.88rem;overflow-wrap:anywhere;">{chosen_sku} + {con}</div>'
                     f'<div style="font-size:0.78rem;color:{pal["text_muted"]};">{sku_name_map.get(con, con)}</div>'
-                    f'<div style="margin-top:6px;display:flex;gap:12px;font-size:0.78rem;">'
+                    f'<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px 12px;font-size:0.78rem;">'
                     f'<span>Lift: <b>{rr["lift"]:.2f}x</b></span>'
                     f'<span>Conf: <b>{rr["confidence"]*100:.1f}%</b></span>'
                     f'<span>Est. Bundle (-5%): <b>{fmt_rupiah(est_bundle)}</b></span>'
@@ -1579,6 +1818,7 @@ elif active_tab == TAB_PO:
 
     s1, s2, s3 = st.columns(3)
     with s1:
+        mark_layout_row("kt-kpi-3-row")
         render_kpi_card("Estimasi DP 50% Terkumpul", fmt_rupiah(total_dp), delta="Pembayaran awal PO", icon_name="wallet", dark_mode=dark_mode)
     with s2:
         render_kpi_card("Estimasi Pelunasan 50%", fmt_rupiah(sisa_pelunasan), delta="Piutang saat kirim", icon_name="clock", dark_mode=dark_mode, delta_positive=False)
@@ -1589,6 +1829,7 @@ elif active_tab == TAB_PO:
 
     po_l, po_r = st.columns([1.2, 1])
     with po_l:
+        mark_layout_row("kt-chart-pair")
         status_df = (
             df_filtered.groupby("status", as_index=False)
             .agg(orders=("order_id", "nunique"), dp_total=("dp_amount", "sum"), rev_total=("net_product_revenue", "sum"))
@@ -1616,16 +1857,26 @@ elif active_tab == TAB_PO:
                 labels=rep_summary["segment"],
                 values=rep_summary["buyer_id"],
                 hole=0.58,
+                textposition="inside",
+                textinfo="percent",
                 marker=dict(colors=[pal["primary"], pal["soft"]]),
                 hovertemplate="%{label}: %{value} pembeli (%{percent})<extra></extra>",
             )
         )
         fig_rep.update_layout(title="Komposisi Repeat vs New Buyer")
-        fig_rep = apply_kriyatrack_plotly_theme(fig_rep, hovermode="closest", dark_mode=dark_mode, height=340)
+        fig_rep = apply_kriyatrack_plotly_theme(
+            fig_rep,
+            hovermode="closest",
+            dark_mode=dark_mode,
+            height=340,
+            legend_pos="bottom",
+            bottom_margin=72,
+        )
         render_plotly(fig_rep, key=f"kt_rep_{theme_tag}")
 
     lt_l, lt_r = st.columns([1.15, 1])
     with lt_l:
+        mark_layout_row("kt-chart-pair")
         fig_lt = go.Figure(
             go.Histogram(
                 x=df_filtered["order_lead_time_days"],
