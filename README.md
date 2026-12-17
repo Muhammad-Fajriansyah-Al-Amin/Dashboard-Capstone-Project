@@ -24,7 +24,7 @@
 - **Simulator Rekomendasi _Frequently Bought Together_:** Menampilkan performa 7 persona keranjang belanja dan simulasi langsung rekomendasi pasangan produk berbasis aturan asosiasi tervalidasi (`Lift > 1.2`).
 - **Pembaruan Data Mandiri (`st.file_uploader`):** Mendukung unggah file ekspor pesanan baru (`.xlsx` / `.csv`) maupun pembaruan file hasil _forecasting_ tim AI Engineer.
 
-## 3. Panduan Integrasi Web untuk Fullstack (Farrel Ardan Awaly)
+## 3. Panduan Integrasi Web untuk Fullstack
 
 Setelah dasbor di-_deploy_ ke **Streamlit Community Cloud**, gunakan parameter query `?embed=true` pada URL saat menyematkan dasbor ke dalam aplikasi web utama KriyaTrack menggunakan tag `<iframe>`:
 
