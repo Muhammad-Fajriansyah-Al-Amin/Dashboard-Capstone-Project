@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 
 from icons import (
@@ -540,26 +541,74 @@ def fmt_rupiah(value: float) -> str:
     return f"Rp {value:,.0f}".replace(",", ".")
 
 
+def fmt_rupiah_short(value: float) -> str:
+    """Singkatan rupiah ramah stakeholder Indonesia (jt = juta, M = miliar)."""
+    abs_val = abs(value)
+    if abs_val >= 1_000_000_000:
+        return f"{value / 1_000_000_000:.1f}".replace(".", ",") + " M"
+    if abs_val >= 1_000_000:
+        return f"{value / 1_000_000:.1f}".replace(".", ",") + " jt"
+    if abs_val >= 1_000:
+        return f"{value / 1_000:.0f} rb"
+    return f"{value:,.0f}".replace(",", ".")
+
+
 def apply_kriyatrack_plotly_theme(
     fig: go.Figure,
     hovermode: str = "x unified",
     dark_mode: bool = False,
     height: int = 380,
+    legend_pos: str = "top",
+    bottom_margin: int | None = None,
+    top_margin: int | None = None,
 ) -> go.Figure:
-    """Standarisasi visual Plotly dengan kontras judul, sumbu, legenda, & yaxis2 yang jelas."""
+    """Standarisasi visual Plotly: 6 warna unik, bebas tabrakan judul-legenda, support Light & Dark."""
     pal = get_palette(dark_mode)
     chart_title = "#ECFDF5" if dark_mode else "#122B1E"
     chart_text = "#C3D6CC" if dark_mode else "#3C5549"
+    # 6 warna kontras & serasi agar 6 kategori tidak mengulang warna yang sama
     colorway = (
-        ["#56B88A", "#7DA692", "#9BE2BE", "#2E7D5B", "#C5D9CE"]
+        ["#56B88A", "#9BE2BE", "#2E7D5B", "#E0B354", "#6C9BB8", "#C8E6D6"]
         if dark_mode
-        else ["#173324", "#2E7D5B", "#7DA692", "#1F4135", "#A8C3B5"]
+        else ["#173324", "#2E7D5B", "#52A87E", "#8FC7AA", "#D49A3A", "#3D5A6C"]
     )
     existing_title = (
         fig.layout.title.text
         if (fig.layout.title and fig.layout.title.text)
         else None
     )
+
+    if legend_pos == "bottom":
+        legend_cfg = dict(
+            orientation="h",
+            yref="container",
+            y=0.02,
+            yanchor="bottom",
+            xanchor="center",
+            x=0.5,
+            title_text="",
+            font=dict(color=chart_text, size=11),
+            itemwidth=30,
+        )
+        t_margin = 52 if existing_title else 28
+        b_margin = 104
+    else:
+        legend_cfg = dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="right",
+            x=1,
+            title_text="",
+            font=dict(color=chart_text, size=11),
+        )
+        t_margin = 72 if existing_title else 40
+        b_margin = 46
+
+    if top_margin is not None:
+        t_margin = top_margin
+    if bottom_margin is not None:
+        b_margin = bottom_margin
 
     layout_kwargs: dict = dict(
         template="plotly_dark" if dark_mode else "plotly_white",
@@ -576,16 +625,8 @@ def apply_kriyatrack_plotly_theme(
             align="left",
             namelength=-1,
         ),
-        margin=dict(l=22, r=26, t=58 if existing_title else 36, b=46),
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.02,
-            xanchor="right",
-            x=1,
-            title_text="",
-            font=dict(color=chart_text, size=11),
-        ),
+        margin=dict(l=24, r=24, t=t_margin, b=b_margin),
+        legend=legend_cfg,
     )
     if existing_title:
         layout_kwargs["title"] = dict(
@@ -593,8 +634,9 @@ def apply_kriyatrack_plotly_theme(
             font=dict(family="Inter, sans-serif", color=chart_title, size=14),
             x=0.01,
             xanchor="left",
-            y=0.96,
+            y=0.97,
             yanchor="top",
+            yref="container",
         )
 
     fig.update_layout(**layout_kwargs)
@@ -616,7 +658,8 @@ def apply_kriyatrack_plotly_theme(
         title_font=dict(color=chart_text),
         automargin=True,
     )
-    if "yaxis2" in fig.layout:
+    # Matikan grid yaxis2 hanya jika benar-benar sumbu kanan overlay, bukan subplot bertumpuk
+    if "yaxis2" in fig.layout and fig.layout.yaxis2.overlaying:
         fig.update_layout(
             yaxis2=dict(
                 tickfont=dict(color=chart_text),
@@ -641,8 +684,14 @@ def apply_kriyatrack_plotly_theme(
 
 
 def render_plotly(fig: go.Figure, key: str) -> None:
-    """Render Plotly dengan theme=None agar warna kustom tidak ditimpa Streamlit."""
-    st.plotly_chart(fig, use_container_width=True, theme=None, key=key)
+    """Render Plotly dengan theme=None & modebar hanya muncul saat hover agar judul rapi."""
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        theme=None,
+        key=key,
+        config={"displayModeBar": "hover", "displaylogo": False},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1081,19 +1130,36 @@ if active_tab == TAB_TREND:
             .sum()
             .sort_values("order_month")
         )
+        month_totals = cat_monthly.groupby("order_month")["net_product_revenue"].sum()
+        cat_use_jt = (not month_totals.empty) and (float(month_totals.max()) >= 1_000_000)
+
         fig_cat = go.Figure()
         for cat in sorted(cat_monthly["category"].unique().tolist()):
             sub = cat_monthly[cat_monthly["category"] == cat]
+            y_cat = (sub["net_product_revenue"] / 1_000_000.0) if cat_use_jt else sub["net_product_revenue"]
             fig_cat.add_trace(
                 go.Bar(
                     x=sub["order_month"],
-                    y=sub["net_product_revenue"],
+                    y=y_cat,
+                    customdata=sub["net_product_revenue"],
                     name=cat,
-                    hovertemplate="%{fullData.name}: Rp %{y:,.0f}<extra></extra>",
+                    marker=dict(line=dict(width=0.6, color=pal["surface"])),
+                    hovertemplate="%{fullData.name}: Rp %{customdata:,.0f}<extra></extra>",
                 )
             )
-        fig_cat.update_layout(barmode="stack", title="Komposisi Pendapatan per Kategori", yaxis_title="Rp")
-        fig_cat = apply_kriyatrack_plotly_theme(fig_cat, hovermode="x unified", dark_mode=dark_mode, height=340)
+        fig_cat.update_layout(
+            barmode="stack",
+            title="Komposisi Pendapatan per Kategori",
+            yaxis_title="Pendapatan (Rp Juta)" if cat_use_jt else "Pendapatan (Rp)",
+        )
+        fig_cat = apply_kriyatrack_plotly_theme(
+            fig_cat,
+            hovermode="x unified",
+            dark_mode=dark_mode,
+            height=410,
+            legend_pos="bottom",
+            bottom_margin=104,
+        )
         render_plotly(fig_cat, key=f"kt_cat_{theme_tag}")
 
     with c_right:
@@ -1107,7 +1173,12 @@ if active_tab == TAB_TREND:
             )
         )
         fig_ord.update_layout(title="Volume Pesanan Bulanan", yaxis_title="Jumlah Order")
-        fig_ord = apply_kriyatrack_plotly_theme(fig_ord, hovermode="x unified", dark_mode=dark_mode, height=340)
+        fig_ord = apply_kriyatrack_plotly_theme(
+            fig_ord,
+            hovermode="x unified",
+            dark_mode=dark_mode,
+            height=410,
+        )
         render_plotly(fig_ord, key=f"kt_ord_{theme_tag}")
 
     st.download_button(
@@ -1128,47 +1199,163 @@ elif active_tab == TAB_PRODUCT:
     )
 
     pareto_df = _cached_pareto(df_filtered)
-    top_pareto = pareto_df.head(15)
+    top_pareto = pareto_df.head(15).copy()
 
     p1, p2 = st.columns([1.35, 1])
     with p1:
-        fig_pareto = go.Figure()
-        fig_pareto.add_trace(
-            go.Bar(
-                x=top_pareto["SKU Induk"],
-                y=top_pareto["revenue"],
-                name="Pendapatan (Rp)",
-                marker_color=pal["secondary"],
-                hovertemplate="Omzet: Rp %{y:,.0f}<extra></extra>",
+        if top_pareto.empty:
+            st.info("Tidak ada data SKU untuk ditampilkan pada grafik Pareto.")
+        else:
+            sku_order = top_pareto["SKU Induk"].astype(str).tolist()
+            top_pareto["SKU Induk"] = sku_order
+            max_rev = float(top_pareto["revenue"].max())
+            use_jt = max_rev >= 1_000_000
+            top_pareto["_y_rev"] = (
+                (top_pareto["revenue"] / 1_000_000.0) if use_jt else top_pareto["revenue"]
             )
-        )
-        fig_pareto.add_trace(
-            go.Scatter(
-                x=top_pareto["SKU Induk"],
-                y=top_pareto["cum_pct"],
-                name="Kumulatif (%)",
-                mode="lines+markers",
-                yaxis="y2",
-                line=dict(color=pal["accent"], width=2.5),
-                hovertemplate="Kumulatif: %{y:.1f}%<extra></extra>",
+            top_pareto["_label"] = top_pareto["revenue"].apply(fmt_rupiah_short)
+
+            # Set minimal SKU teratas yang mencapai >=80% total omzet
+            is_priority = top_pareto["cum_pct"].shift(1, fill_value=0.0) < 80.0
+            prio_df = top_pareto[is_priority]
+            supp_df = top_pareto[~is_priority]
+
+            muted_bar = "#3B594C" if dark_mode else "#A8C3B5"
+            chart_text = "#C3D6CC" if dark_mode else "#3C5549"
+
+            # Geser angka % ke bawah titik saat di bawah tapi dekat Target 80% agar tidak bertabrakan
+            cum_text_pos = [
+                "bottom center" if (62.0 <= float(v) < 80.0) else "top center"
+                for v in top_pareto["cum_pct"]
+            ]
+            show_bar_labels = len(top_pareto) <= 12
+
+            fig_pareto = make_subplots(
+                rows=2,
+                cols=1,
+                shared_xaxes=True,
+                vertical_spacing=0.10,
+                row_heights=[0.35, 0.65],
             )
-        )
-        fig_pareto.add_hline(
-            y=80,
-            yref="y2",
-            line_dash="dot",
-            line_color=pal["warning"],
-            annotation_text="Batas 80%",
-            annotation_position="top right",
-            annotation_font_color=pal["warning"],
-        )
-        fig_pareto.update_layout(
-            title="Kurva Pareto SKU Induk (Top 15)",
-            yaxis=dict(title="Pendapatan (Rp)"),
-            yaxis2=dict(title="Kumulatif (%)", overlaying="y", side="right", range=[0, 108], showgrid=False),
-        )
-        fig_pareto = apply_kriyatrack_plotly_theme(fig_pareto, hovermode="x unified", dark_mode=dark_mode, height=390)
-        render_plotly(fig_pareto, key=f"kt_pareto_{theme_tag}")
+
+            # Panel atas: Persentase kumulatif omzet (terpisah dari batang)
+            fig_pareto.add_trace(
+                go.Scatter(
+                    x=top_pareto["SKU Induk"],
+                    y=top_pareto["cum_pct"],
+                    name="Kumulatif Omzet (%)",
+                    mode="lines+markers+text",
+                    line=dict(color=pal["accent"], width=2.5),
+                    marker=dict(size=7, color=pal["accent"]),
+                    text=[f"{v:.0f}%" for v in top_pareto["cum_pct"]],
+                    textposition=cum_text_pos,
+                    textfont=dict(size=10, color=chart_text),
+                    cliponaxis=False,
+                    hovertemplate="<b>%{x}</b><br>Kumulatif: %{y:.1f}%<extra></extra>",
+                ),
+                row=1,
+                col=1,
+            )
+            fig_pareto.add_hline(
+                y=80,
+                row=1,
+                col=1,
+                line_dash="dot",
+                line_width=1.6,
+                line_color=pal["warning"],
+                annotation_text="Target 80%",
+                annotation_position="top left",
+                annotation_font=dict(size=10, color=pal["warning"]),
+            )
+
+            # Panel bawah: Batang omzet per SKU (overlay menjaga lebar batang penuh & urutan SKU)
+            if not prio_df.empty:
+                fig_pareto.add_trace(
+                    go.Bar(
+                        x=prio_df["SKU Induk"],
+                        y=prio_df["_y_rev"],
+                        customdata=prio_df["revenue"],
+                        name="Prioritas Utama (≤80%)",
+                        marker_color=pal["primary"],
+                        text=prio_df["_label"] if show_bar_labels else None,
+                        textposition="outside",
+                        textfont=dict(size=10, color=chart_text),
+                        cliponaxis=False,
+                        hovertemplate="<b>%{x}</b><br>Omzet: Rp %{customdata:,.0f}<extra></extra>",
+                    ),
+                    row=2,
+                    col=1,
+                )
+            if not supp_df.empty:
+                fig_pareto.add_trace(
+                    go.Bar(
+                        x=supp_df["SKU Induk"],
+                        y=supp_df["_y_rev"],
+                        customdata=supp_df["revenue"],
+                        name="Pendukung (>80%)",
+                        marker_color=muted_bar,
+                        text=supp_df["_label"] if show_bar_labels else None,
+                        textposition="outside",
+                        textfont=dict(size=10, color=chart_text),
+                        cliponaxis=False,
+                        hovertemplate="<b>%{x}</b><br>Omzet: Rp %{customdata:,.0f}<extra></extra>",
+                    ),
+                    row=2,
+                    col=1,
+                )
+
+            fig_pareto.update_layout(
+                title=f"Analisis Pareto SKU Induk (Top {len(top_pareto)})",
+                barmode="overlay",
+            )
+            fig_pareto = apply_kriyatrack_plotly_theme(
+                fig_pareto,
+                hovermode="x unified",
+                dark_mode=dark_mode,
+                height=490,
+                legend_pos="bottom",
+                bottom_margin=120,
+            )
+            fig_pareto.update_yaxes(
+                title_text="Kumulatif",
+                range=[0, 130],
+                tickvals=[0, 50, 80, 100],
+                ticktext=["0%", "50%", "80%", "100%"],
+                showgrid=True,
+                row=1,
+                col=1,
+            )
+            fig_pareto.update_yaxes(
+                title_text="Omzet (Rp Juta)" if use_jt else "Omzet (Rp)",
+                range=[0, max(float(top_pareto["_y_rev"].max()) * 1.25, 1.0)],
+                showgrid=True,
+                row=2,
+                col=1,
+            )
+            fig_pareto.update_xaxes(
+                categoryorder="array",
+                categoryarray=sku_order,
+                showticklabels=False,
+                row=1,
+                col=1,
+            )
+            fig_pareto.update_xaxes(
+                categoryorder="array",
+                categoryarray=sku_order,
+                tickangle=-25 if len(sku_order) > 6 else 0,
+                row=2,
+                col=1,
+            )
+            render_plotly(fig_pareto, key=f"kt_pareto_{theme_tag}")
+
+            all_prio_mask = pareto_df["cum_pct"].shift(1, fill_value=0.0) < 80.0
+            n_prio = int(all_prio_mask.sum())
+            cum_prio = float(pareto_df.loc[all_prio_mask, "cum_pct"].max()) if n_prio > 0 else 0.0
+            st.caption(
+                f"Ringkasan 80/20: {n_prio} dari {len(pareto_df)} SKU "
+                f"({n_prio / max(len(pareto_df), 1) * 100:.0f}%) sudah menyumbang {cum_prio:.1f}% total omzet — "
+                f"fokuskan stok utama pada batang berwarna tegas."
+            )
 
     with p2:
         top_h = pareto_df.head(10).iloc[::-1]
@@ -1183,7 +1370,12 @@ elif active_tab == TAB_PRODUCT:
             )
         )
         fig_top_h.update_layout(title="Top 10 SKU Berdasarkan Unit Terjual", xaxis_title="Unit Terjual")
-        fig_top_h = apply_kriyatrack_plotly_theme(fig_top_h, hovermode="y unified", dark_mode=dark_mode, height=390)
+        fig_top_h = apply_kriyatrack_plotly_theme(
+            fig_top_h,
+            hovermode="y unified",
+            dark_mode=dark_mode,
+            height=490,
+        )
         render_plotly(fig_top_h, key=f"kt_top_h_{theme_tag}")
 
     # Efektivitas Diskon
