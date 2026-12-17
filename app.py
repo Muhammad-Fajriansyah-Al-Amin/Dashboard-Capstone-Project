@@ -1,847 +1,1504 @@
-import streamlit as st
-import pandas as pd
-import numpy as np
-import plotly.express as px
-import plotly.graph_objects as go
-from utils.wrangling import load_default_datasets, wrangle_transactions, read_uploaded_table
+"""KriyaTrack — Dashboard Analitik UMKM Chiessewby (Tim A26-CS288, Asah 2026)."""
 
-# ---------------------------------------------------------------------------
-# 1. KONFIGURASI HALAMAN & MODE EMBED FULLSTACK
-# ---------------------------------------------------------------------------
-st.set_page_config(
-    page_title="KriyaTrack — Dasbor Pemantauan Bisnis & AI UMKM Chiessewby",
-    page_icon="🧶",
-    layout="wide",
-    initial_sidebar_state="expanded",
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from icons import (
+    brand_badge_svg,
+    brand_logo_svg,
+    build_favicon_image,
+    get_palette,
+    icon_img_tag,
+    inject_kriyatrack_theme,
+    render_banner,
+    render_kpi_card,
+    render_section_header,
+)
+from utils.wrangling import (
+    compute_association_rules,
+    compute_cart_personas,
+    compute_forecast_6m,
+    compute_pareto_table,
+    detect_col,
+    generate_demo_dataset,
+    read_tabular_file,
+    standardize_dataframe,
+    try_load_local_dataset,
+    try_load_local_forecast,
+    try_load_local_rules,
 )
 
-query_params = st.query_params
-is_embed = str(query_params.get("embed", "false")).lower() == "true"
 
-if is_embed:
+# ---------------------------------------------------------------------------
+# 1. Konfigurasi Halaman, State Tema (Light / Dark), & CSS Override UI
+# ---------------------------------------------------------------------------
+def is_embed_mode() -> bool:
+    return str(st.query_params.get("embed", "false")).lower() == "true"
+
+
+def init_theme_state() -> bool:
+    if "dark_mode" not in st.session_state:
+        theme_param = str(st.query_params.get("theme", "")).lower()
+        st.session_state["dark_mode"] = theme_param == "dark"
+    # Sinkronkan key toggle sebelum widget dirender agar tidak memicu rerun ganda
+    if "dark_mode_toggle" not in st.session_state:
+        st.session_state["dark_mode_toggle"] = bool(st.session_state["dark_mode"])
+    return bool(st.session_state["dark_mode"])
+
+
+def _on_sidebar_toggle_change() -> None:
+    st.session_state["dark_mode"] = bool(st.session_state.get("dark_mode_toggle", False))
+
+
+def _flip_theme() -> None:
+    new_val = not bool(st.session_state.get("dark_mode", False))
+    st.session_state["dark_mode"] = new_val
+    st.session_state["dark_mode_toggle"] = new_val
+
+
+def inject_ui_overrides(dark_mode: bool, embed: bool) -> None:
+    """Override CSS agar header aman, sidebar terpisah, bebas dimming, dan semua teks/widget kontras."""
+    pal = get_palette(dark_mode)
+    if dark_mode:
+        canvas_bg = "#0A1410"
+        sidebar_bg = "#102019"
+        dropzone_bg = "#14271F"
+        input_bg = "#13261E"
+        popover_bg = "#13261E"
+        option_hover = "#1F4434"
+        btn_bg = "#1F4D3A"
+        btn_bg_hover = "#2A664D"
+        btn_text = "#ECFDF5"
+        sec_btn_bg = "#14271F"
+        sec_btn_bg_hover = "#1E3A2E"
+        sec_btn_text = "#ECFDF5"
+        chart_title = "#ECFDF5"
+        chart_text = "#C3D6CC"
+        nav_active = "#56B88A"
+        nav_inactive = "#9CB2A7"
+        border_line = "rgba(148, 210, 178, 0.22)"
+        sidebar_shadow = "4px 0 18px rgba(0, 0, 0, 0.30)"
+        alert_info_bg = "#122820"
+        alert_info_border = "#3E9B72"
+        alert_warn_bg = "#2B2210"
+        alert_warn_border = "#D99A2B"
+        alert_err_bg = "#2D1619"
+        alert_err_border = "#D9535F"
+        alert_ok_bg = "#122B1E"
+        alert_ok_border = "#56B88A"
+        alert_text = "#ECFDF5"
+        code_bg = "rgba(86, 184, 138, 0.16)"
+    else:
+        canvas_bg = "#F3F7F4"
+        sidebar_bg = "#FFFFFF"
+        dropzone_bg = "#F6FAF7"
+        input_bg = "#FFFFFF"
+        popover_bg = "#FFFFFF"
+        option_hover = "#E6F1EB"
+        btn_bg = "#173324"
+        btn_bg_hover = "#234C36"
+        btn_text = "#FFFFFF"
+        sec_btn_bg = "#FFFFFF"
+        sec_btn_bg_hover = "#E9F2ED"
+        sec_btn_text = "#173324"
+        chart_title = "#122B1E"
+        chart_text = "#3C5549"
+        nav_active = "#173324"
+        nav_inactive = "#526B5F"
+        border_line = "rgba(23, 51, 36, 0.16)"
+        sidebar_shadow = "2px 0 12px rgba(15, 41, 30, 0.06)"
+        alert_info_bg = "#EAF4EE"
+        alert_info_border = "#2E7D5B"
+        alert_warn_bg = "#FEF6E6"
+        alert_warn_border = "#D97706"
+        alert_err_bg = "#FDECEC"
+        alert_err_border = "#DC2626"
+        alert_ok_bg = "#E7F6EE"
+        alert_ok_border = "#1E7E50"
+        alert_text = "#122B1E"
+        code_bg = "rgba(23, 51, 36, 0.08)"
+
+    top_pad = "1.25rem" if embed else "3.85rem"
+
     st.markdown(
-        """
+        f"""
         <style>
-        #MainMenu {visibility: hidden;}
-        footer {visibility: hidden;}
-        header {visibility: hidden;}
-        .block-container {padding-top: 1rem; padding-bottom: 1rem;}
+        /* 1. Ruang aman header atas agar logo K & tombol ganti tema tidak terpotong */
+        [data-testid="stDecoration"] {{
+            display: none !important;
+        }}
+        header[data-testid="stHeader"] {{
+            background: transparent !important;
+            height: 3rem !important;
+            z-index: 999 !important;
+        }}
+        [data-testid="stMainBlockContainer"],
+        .main .block-container,
+        .block-container {{
+            padding-top: {top_pad} !important;
+            padding-bottom: 2.5rem !important;
+            margin-top: 0 !important;
+            max-width: 100% !important;
+        }}
+        [data-testid="stExpandSidebarButton"],
+        [data-testid="collapsedControl"],
+        [data-testid="stSidebarCollapseButton"] button {{
+            color: {pal["text"]} !important;
+        }}
+        [data-testid="stExpandSidebarButton"] svg,
+        [data-testid="collapsedControl"] svg,
+        [data-testid="stSidebarCollapseButton"] svg {{
+            color: {pal["text"]} !important;
+            fill: currentColor !important;
+        }}
+
+        /* 2. Matikan efek meredup (stale dimming) & flash saat ganti tema */
+        html,
+        body,
+        .stApp,
+        [data-testid="stAppViewContainer"],
+        [data-testid="stMain"],
+        .main,
+        [data-testid="stAppViewBlockContainer"] {{
+            background-color: {canvas_bg} !important;
+            color: {pal["text"]} !important;
+            transition: none !important;
+        }}
+        [data-stale="true"],
+        .stApp [data-stale="true"],
+        div[data-testid="stElementContainer"][data-stale="true"],
+        div[data-testid="stVerticalBlock"][data-stale="true"],
+        [data-testid="stAppViewContainer"] [data-stale="true"],
+        [data-testid="stPlotlyChart"][data-stale="true"],
+        [data-testid="stDataFrame"][data-stale="true"] {{
+            opacity: 1 !important;
+            filter: none !important;
+            transition: none !important;
+        }}
+
+        /* 3. Pisahkan sidebar dari background utama & perbaiki kontras kontrol sidebar */
+        section[data-testid="stSidebar"] {{
+            background-color: {sidebar_bg} !important;
+            border-right: 1px solid {border_line} !important;
+            box-shadow: {sidebar_shadow} !important;
+            transition: none !important;
+        }}
+        section[data-testid="stSidebar"] > div:first-child,
+        [data-testid="stSidebarContent"] {{
+            background-color: {sidebar_bg} !important;
+        }}
+        section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
+        section[data-testid="stSidebar"] [data-testid="stFileUploader"] label p {{
+            color: {pal["text"]} !important;
+            font-weight: 600 !important;
+        }}
+
+        /* Hilangkan border kotak kaku di sekitar st.toggle sidebar */
+        section[data-testid="stSidebar"] [data-testid="stToggle"],
+        section[data-testid="stSidebar"] [data-testid="stToggle"] > label,
+        section[data-testid="stSidebar"] [data-testid="stToggle"] label[data-baseweb="checkbox"],
+        section[data-testid="stSidebar"] label[data-baseweb="checkbox"] {{
+            border: none !important;
+            background: transparent !important;
+            box-shadow: none !important;
+            padding-left: 0 !important;
+            padding-right: 0 !important;
+        }}
+        section[data-testid="stSidebar"] [data-testid="stToggle"] p {{
+            color: {pal["text"]} !important;
+        }}
+
+        /* Tombol Upload di file uploader kontras tinggi & teks ekstensi tidak terpotong */
+        [data-testid="stFileUploaderDropzone"] {{
+            background-color: {dropzone_bg} !important;
+            border: 1px dashed {border_line} !important;
+            border-radius: 10px !important;
+        }}
+        .stApp [data-testid="stFileUploaderDropzone"] button,
+        .stApp [data-testid="stFileUploaderDropzone"] [data-testid^="stBaseButton"] {{
+            background-color: {btn_bg} !important;
+            color: {btn_text} !important;
+            border: 1px solid {border_line} !important;
+            font-weight: 600 !important;
+            box-shadow: none !important;
+        }}
+        .stApp [data-testid="stFileUploaderDropzone"] button:hover,
+        .stApp [data-testid="stFileUploaderDropzone"] [data-testid^="stBaseButton"]:hover {{
+            background-color: {btn_bg_hover} !important;
+            color: {btn_text} !important;
+        }}
+        .stApp [data-testid="stFileUploaderDropzone"] button *,
+        .stApp [data-testid="stFileUploaderDropzone"] button [data-testid="stMarkdownContainer"] p,
+        .stApp [data-testid="stFileUploaderDropzone"] button span,
+        .stApp [data-testid="stFileUploaderDropzone"] button div,
+        .stApp [data-testid="stFileUploaderDropzone"] button p {{
+            color: {btn_text} !important;
+        }}
+        .stApp [data-testid="stFileUploaderDropzone"] button svg {{
+            color: {btn_text} !important;
+            fill: {btn_text} !important;
+        }}
+        .stApp [data-testid="stFileUploaderDropzone"] button svg[fill="none"] {{
+            fill: none !important;
+            stroke: {btn_text} !important;
+        }}
+        [data-testid="stFileUploaderDropzoneInstructions"] small,
+        [data-testid="stFileUploaderDropzone"] small,
+        [data-testid="stFileUploaderDropzoneInstructions"] span {{
+            color: {pal["text_muted"]} !important;
+            white-space: normal !important;
+            word-break: break-word !important;
+            overflow-wrap: anywhere !important;
+            text-overflow: clip !important;
+            overflow: visible !important;
+            line-height: 1.35 !important;
+        }}
+
+        /* 4. FIX tombol download & tombol biasa agar teks p/span/div/svg selalu kontras */
+        .stApp [data-testid="stDownloadButton"] button,
+        .stApp [data-testid="stDownloadButton"] a {{
+            background-color: {btn_bg} !important;
+            color: {btn_text} !important;
+            border: 1px solid {border_line} !important;
+            border-radius: 8px !important;
+            font-weight: 600 !important;
+        }}
+        .stApp [data-testid="stDownloadButton"] button:hover,
+        .stApp [data-testid="stDownloadButton"] button:focus,
+        .stApp [data-testid="stDownloadButton"] button:active,
+        .stApp [data-testid="stDownloadButton"] a:hover {{
+            background-color: {btn_bg_hover} !important;
+            color: {btn_text} !important;
+        }}
+        .stApp [data-testid="stDownloadButton"] button *,
+        .stApp [data-testid="stDownloadButton"] button [data-testid="stMarkdownContainer"] p,
+        .stApp [data-testid="stDownloadButton"] button span,
+        .stApp [data-testid="stDownloadButton"] button div,
+        .stApp [data-testid="stDownloadButton"] button p,
+        .stApp [data-testid="stDownloadButton"] a *,
+        .stApp [data-testid="stDownloadButton"] a p {{
+            color: {btn_text} !important;
+        }}
+        .stApp [data-testid="stDownloadButton"] button svg,
+        .stApp [data-testid="stDownloadButton"] a svg {{
+            color: {btn_text} !important;
+            fill: {btn_text} !important;
+        }}
+        .stApp [data-testid="stDownloadButton"] button svg[fill="none"],
+        .stApp [data-testid="stDownloadButton"] a svg[fill="none"] {{
+            fill: none !important;
+            stroke: {btn_text} !important;
+        }}
+
+        .stApp [data-testid="stMain"] [data-testid="stButton"] button {{
+            background-color: {sec_btn_bg} !important;
+            color: {sec_btn_text} !important;
+            border: 1px solid {border_line} !important;
+            border-radius: 8px !important;
+            font-weight: 600 !important;
+        }}
+        .stApp [data-testid="stMain"] [data-testid="stButton"] button:hover,
+        .stApp [data-testid="stMain"] [data-testid="stButton"] button:focus,
+        .stApp [data-testid="stMain"] [data-testid="stButton"] button:active {{
+            background-color: {sec_btn_bg_hover} !important;
+            color: {sec_btn_text} !important;
+        }}
+        .stApp [data-testid="stMain"] [data-testid="stButton"] button *,
+        .stApp [data-testid="stMain"] [data-testid="stButton"] button [data-testid="stMarkdownContainer"] p,
+        .stApp [data-testid="stMain"] [data-testid="stButton"] button span,
+        .stApp [data-testid="stMain"] [data-testid="stButton"] button div,
+        .stApp [data-testid="stMain"] [data-testid="stButton"] button p {{
+            color: {sec_btn_text} !important;
+        }}
+
+        /* 5. FIX kotak st.info / st.warning / st.error / st.success di kedua tema */
+        .stApp [data-testid="stAlertContainer"],
+        .stApp [data-testid="stNotification"],
+        .stApp div[data-baseweb="notification"],
+        .stApp div[role="alert"] {{
+            background-color: {alert_info_bg} !important;
+            border: 1px solid {alert_info_border} !important;
+            border-left: 4px solid {alert_info_border} !important;
+            border-radius: 10px !important;
+            color: {alert_text} !important;
+        }}
+        .stApp [data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]),
+        .stApp div[data-baseweb="notification"]:has([data-testid="stAlertContentWarning"]),
+        .stApp div[role="alert"]:has([data-testid="stAlertContentWarning"]) {{
+            background-color: {alert_warn_bg} !important;
+            border-color: {alert_warn_border} !important;
+            border-left-color: {alert_warn_border} !important;
+        }}
+        .stApp [data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]),
+        .stApp div[data-baseweb="notification"]:has([data-testid="stAlertContentError"]),
+        .stApp div[role="alert"]:has([data-testid="stAlertContentError"]) {{
+            background-color: {alert_err_bg} !important;
+            border-color: {alert_err_border} !important;
+            border-left-color: {alert_err_border} !important;
+        }}
+        .stApp [data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]),
+        .stApp div[data-baseweb="notification"]:has([data-testid="stAlertContentSuccess"]),
+        .stApp div[role="alert"]:has([data-testid="stAlertContentSuccess"]) {{
+            background-color: {alert_ok_bg} !important;
+            border-color: {alert_ok_border} !important;
+            border-left-color: {alert_ok_border} !important;
+        }}
+        .stApp [data-testid="stAlertContainer"] *,
+        .stApp [data-testid="stAlert"] [data-testid="stMarkdownContainer"] p,
+        .stApp [data-testid="stNotification"] *,
+        .stApp div[data-baseweb="notification"] *,
+        .stApp div[role="alert"] * {{
+            color: {alert_text} !important;
+        }}
+        .stApp [data-testid="stAlertContainer"] svg,
+        .stApp [data-testid="stNotification"] svg,
+        .stApp div[data-baseweb="notification"] svg,
+        .stApp div[role="alert"] svg {{
+            color: {alert_text} !important;
+            fill: {alert_text} !important;
+        }}
+        .stApp [data-testid="stAlertContainer"] svg[fill="none"],
+        .stApp div[role="alert"] svg[fill="none"] {{
+            fill: none !important;
+            stroke: {alert_text} !important;
+        }}
+        .stApp [data-testid="stAlertContainer"] code,
+        .stApp div[role="alert"] code {{
+            background-color: {code_bg} !important;
+            color: {alert_text} !important;
+            border-radius: 4px !important;
+            padding: 1px 5px !important;
+        }}
+
+        /* 6. FIX selectbox, multiselect, & dropdown popover (tanpa .stApp agar portal di body ikut kena) */
+        div[data-baseweb="select"] > div {{
+            background-color: {input_bg} !important;
+            border: 1px solid {border_line} !important;
+            color: {pal["text"]} !important;
+            border-radius: 8px !important;
+        }}
+        div[data-baseweb="select"] div,
+        div[data-baseweb="select"] span,
+        div[data-baseweb="select"] input {{
+            color: {pal["text"]} !important;
+            -webkit-text-fill-color: {pal["text"]} !important;
+            caret-color: {pal["text"]} !important;
+        }}
+        div[data-baseweb="select"] svg {{
+            color: {pal["text"]} !important;
+            fill: {pal["text"]} !important;
+        }}
+        div[data-baseweb="select"] svg[fill="none"] {{
+            fill: none !important;
+            stroke: {pal["text"]} !important;
+        }}
+        div[data-baseweb="select"] [data-baseweb="tag"] {{
+            background-color: {btn_bg} !important;
+            border-radius: 6px !important;
+        }}
+        div[data-baseweb="select"] [data-baseweb="tag"] span,
+        div[data-baseweb="select"] [data-baseweb="tag"] svg {{
+            color: {btn_text} !important;
+            fill: {btn_text} !important;
+            -webkit-text-fill-color: {btn_text} !important;
+        }}
+        div[data-baseweb="select"] [data-baseweb="tag"] svg[fill="none"] {{
+            fill: none !important;
+            stroke: {btn_text} !important;
+        }}
+        div[data-baseweb="popover"],
+        div[data-baseweb="popover"] > div,
+        div[data-baseweb="menu"],
+        ul[role="listbox"] {{
+            background-color: {popover_bg} !important;
+            color: {pal["text"]} !important;
+            border-color: {border_line} !important;
+        }}
+        ul[role="listbox"] li[role="option"],
+        div[data-baseweb="menu"] li[role="option"] {{
+            background-color: {popover_bg} !important;
+            color: {pal["text"]} !important;
+        }}
+        ul[role="listbox"] li[role="option"] *,
+        div[data-baseweb="menu"] li[role="option"] * {{
+            color: {pal["text"]} !important;
+        }}
+        ul[role="listbox"] li[role="option"]:hover,
+        ul[role="listbox"] li[role="option"][aria-selected="true"],
+        div[data-baseweb="menu"] li[role="option"]:hover {{
+            background-color: {option_hover} !important;
+            color: {pal["text"]} !important;
+        }}
+
+        /* 7. Label widget, slider, caption, & kartu info */
+        .stApp [data-testid="stMain"] [data-testid="stWidgetLabel"] p,
+        .stApp [data-testid="stThumbValue"],
+        .stApp [data-testid="stTickBarMin"],
+        .stApp [data-testid="stTickBarMax"] {{
+            color: {pal["text"]} !important;
+        }}
+        .stApp [data-testid="stCaptionContainer"],
+        .stApp [data-testid="stCaptionContainer"] p {{
+            color: {pal["text_muted"]} !important;
+        }}
+        .kt-info-card {{
+            color: {pal["text"]} !important;
+        }}
+
+        /* 8. Navigasi tab tunggal (st.radio horizontal bergaya underline tab) */
+        [data-testid="stMain"] [data-testid="stRadio"] > div[role="radiogroup"] {{
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: wrap !important;
+            gap: 4px 24px !important;
+            border-bottom: 1px solid {border_line} !important;
+            padding-bottom: 0 !important;
+            margin-bottom: 14px !important;
+            background: transparent !important;
+        }}
+        [data-testid="stMain"] [data-testid="stRadio"] label[data-baseweb="radio"] {{
+            background: transparent !important;
+            border: none !important;
+            border-bottom: 2.5px solid transparent !important;
+            border-radius: 0 !important;
+            padding: 8px 2px 10px 2px !important;
+            margin: 0 !important;
+            cursor: pointer !important;
+            box-shadow: none !important;
+        }}
+        [data-testid="stMain"] [data-testid="stRadio"] label[data-baseweb="radio"] > div:first-child {{
+            position: absolute !important;
+            width: 0 !important;
+            height: 0 !important;
+            overflow: hidden !important;
+            opacity: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }}
+        [data-testid="stMain"] [data-testid="stRadio"] label[data-baseweb="radio"] p {{
+            color: {nav_inactive} !important;
+            font-size: 0.88rem !important;
+            font-weight: 500 !important;
+            margin: 0 !important;
+            white-space: nowrap !important;
+        }}
+        [data-testid="stMain"] [data-testid="stRadio"] label[data-baseweb="radio"]:hover p {{
+            color: {pal["text"]} !important;
+        }}
+        [data-testid="stMain"] [data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) {{
+            border-bottom: 2.5px solid {nav_active} !important;
+        }}
+        [data-testid="stMain"] [data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) p {{
+            color: {pal["text"]} !important;
+            font-weight: 700 !important;
+        }}
+
+        /* 9. Fallback kontras tinggi untuk judul & label grafik Plotly */
+        .js-plotly-plot .gtitle {{
+            fill: {chart_title} !important;
+        }}
+        .js-plotly-plot .xtitle,
+        .js-plotly-plot .ytitle,
+        .js-plotly-plot .y2title,
+        .js-plotly-plot .legendtext {{
+            fill: {chart_text} !important;
+        }}
         </style>
         """,
         unsafe_allow_html=True,
     )
 
-# Styling kartu KPI adaptif (otomatis menyesuaikan Light Mode & Dark Mode)
-st.markdown(
-    """
-    <style>
-    div[data-testid="stMetric"] {
-        background-color: var(--secondary-background-color);
-        border: 1px solid rgba(139, 94, 60, 0.35);
-        padding: 16px 18px;
-        border-radius: 12px;
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
-    }
-    div[data-testid="stMetricLabel"] > div,
-    div[data-testid="stMetricLabel"] p {
-        color: var(--text-color) !important;
-        opacity: 0.85;
-        font-weight: 600;
-    }
-    div[data-testid="stMetricValue"] > div {
-        color: var(--text-color) !important;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
 
+def setup_page(page_title: str = "KriyaTrack — Dashboard UMKM Chiessewby") -> tuple[bool, bool]:
+    """Inisialisasi page_config sebelum elemen Streamlit lain, lalu suntikkan tema aktif."""
+    embed = is_embed_mode()
+    favicon = build_favicon_image()
 
-def format_idr(val: float) -> str:
-    return f"Rp {val:,.0f}".replace(",", ".")
+    st.set_page_config(
+        page_title=page_title,
+        page_icon=favicon if favicon is not None else "K",
+        layout="wide",
+        initial_sidebar_state="collapsed" if embed else "expanded",
+    )
 
-
-PERSONA_DISPLAY_MAP = {
-    "Gift_Graduation_Set": "Paket Hadiah & Wisuda",
-    "Campus_Daily_Carry": "Perlengkapan Harian Kampus",
-    "Compact_Organizer_Set": "Set Pouch & Organizer",
-    "Aesthetic_Phone_Hair": "Aksesori HP & Rambut",
-    "Tote_Flower_Combo": "Kombinasi Tote Bag & Rajutan",
-    "Mixed_Custom_Basket": "Keranjang Custom Campuran",
-    "Single_Item_Order": "Pembelian Satuan (1 Produk)",
-}
+    dark_mode = init_theme_state()
+    inject_kriyatrack_theme(dark_mode=dark_mode, embed=embed)
+    inject_ui_overrides(dark_mode=dark_mode, embed=embed)
+    return dark_mode, embed
 
 
 # ---------------------------------------------------------------------------
-# 2. PEMUATAN DATASET DEFAULT & CACHE
+# 2. Helper Formatting & Standarisasi Grafik Plotly (Support Light & Dark)
 # ---------------------------------------------------------------------------
+def fmt_rupiah(value: float) -> str:
+    return f"Rp {value:,.0f}".replace(",", ".")
+
+
+def apply_kriyatrack_plotly_theme(
+    fig: go.Figure,
+    hovermode: str = "x unified",
+    dark_mode: bool = False,
+    height: int = 380,
+) -> go.Figure:
+    """Standarisasi visual Plotly dengan kontras judul, sumbu, legenda, & yaxis2 yang jelas."""
+    pal = get_palette(dark_mode)
+    chart_title = "#ECFDF5" if dark_mode else "#122B1E"
+    chart_text = "#C3D6CC" if dark_mode else "#3C5549"
+    colorway = (
+        ["#56B88A", "#7DA692", "#9BE2BE", "#2E7D5B", "#C5D9CE"]
+        if dark_mode
+        else ["#173324", "#2E7D5B", "#7DA692", "#1F4135", "#A8C3B5"]
+    )
+    existing_title = (
+        fig.layout.title.text
+        if (fig.layout.title and fig.layout.title.text)
+        else None
+    )
+
+    layout_kwargs: dict = dict(
+        template="plotly_dark" if dark_mode else "plotly_white",
+        height=height,
+        colorway=colorway,
+        paper_bgcolor=pal["surface"],
+        plot_bgcolor=pal["surface"],
+        font=dict(family="Inter, sans-serif", color=chart_text, size=12),
+        hovermode=hovermode,
+        hoverlabel=dict(
+            bgcolor=pal["hover_bg"],
+            bordercolor=pal["hover_border"],
+            font=dict(color=pal["hover_text"], size=12),
+            align="left",
+            namelength=-1,
+        ),
+        margin=dict(l=22, r=26, t=58 if existing_title else 36, b=46),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="right",
+            x=1,
+            title_text="",
+            font=dict(color=chart_text, size=11),
+        ),
+    )
+    if existing_title:
+        layout_kwargs["title"] = dict(
+            text=existing_title,
+            font=dict(family="Inter, sans-serif", color=chart_title, size=14),
+            x=0.01,
+            xanchor="left",
+            y=0.96,
+            yanchor="top",
+        )
+
+    fig.update_layout(**layout_kwargs)
+    fig.update_xaxes(
+        showgrid=hovermode == "y unified",
+        gridcolor=pal["grid"],
+        zeroline=False,
+        linecolor=pal["border"],
+        tickfont=dict(color=chart_text),
+        title_font=dict(color=chart_text),
+        automargin=True,
+    )
+    fig.update_yaxes(
+        showgrid=hovermode != "y unified",
+        gridcolor=pal["grid"],
+        zeroline=False,
+        linecolor=pal["border"],
+        tickfont=dict(color=chart_text),
+        title_font=dict(color=chart_text),
+        automargin=True,
+    )
+    if "yaxis2" in fig.layout:
+        fig.update_layout(
+            yaxis2=dict(
+                tickfont=dict(color=chart_text),
+                title_font=dict(color=chart_text),
+                linecolor=pal["border"],
+                showgrid=False,
+                automargin=True,
+            )
+        )
+    if fig.layout.annotations:
+        updated_anns = []
+        for ann in fig.layout.annotations:
+            ann_dict = ann.to_plotly_json()
+            font_cfg = dict(ann_dict.get("font") or {})
+            if not font_cfg.get("color"):
+                font_cfg["color"] = chart_text
+            ann_dict["font"] = font_cfg
+            updated_anns.append(ann_dict)
+        fig.update_layout(annotations=updated_anns)
+
+    return fig
+
+
+def render_plotly(fig: go.Figure, key: str) -> None:
+    """Render Plotly dengan theme=None agar warna kustom tidak ditimpa Streamlit."""
+    st.plotly_chart(fig, use_container_width=True, theme=None, key=key)
+
+
+# ---------------------------------------------------------------------------
+# 3. Cache Pembacaan File & Analitik (Pergantian Tema Jadi Instan)
+# ---------------------------------------------------------------------------
+def _data_dir_signature() -> tuple:
+    data_dir = Path("data")
+    if not data_dir.is_dir():
+        return ()
+    return tuple(
+        sorted(
+            (p.name, p.stat().st_mtime_ns, p.stat().st_size)
+            for p in data_dir.iterdir()
+            if p.is_file()
+        )
+    )
+
+
 @st.cache_data(show_spinner=False)
-def get_base_data():
-    return load_default_datasets("data")
+def _load_demo() -> pd.DataFrame:
+    return generate_demo_dataset()
 
 
-df_tx_base, df_fc_base, df_rec_items, df_rec_rules, df_rec_matrix = get_base_data()
+@st.cache_data(show_spinner=False)
+def _load_uploaded_tabular(file_bytes: bytes, file_name: str) -> pd.DataFrame:
+    buf = io.BytesIO(file_bytes)
+    buf.name = file_name
+    if file_name.lower().endswith(".json"):
+        return pd.read_json(buf)
+    return read_tabular_file(buf)
+
+
+@st.cache_data(show_spinner=False)
+def _load_uploaded_tx(file_bytes: bytes, file_name: str) -> pd.DataFrame:
+    return standardize_dataframe(_load_uploaded_tabular(file_bytes, file_name))
+
+
+@st.cache_data(show_spinner=False)
+def _load_local_dataset_cached(_sig: tuple) -> tuple[pd.DataFrame | None, str]:
+    return try_load_local_dataset()
+
+
+@st.cache_data(show_spinner=False)
+def _load_local_forecast_cached(_sig: tuple) -> pd.DataFrame | None:
+    return try_load_local_forecast()
+
+
+@st.cache_data(show_spinner=False)
+def _load_local_rules_cached(_sig: tuple) -> pd.DataFrame | None:
+    return try_load_local_rules()
+
+
+@st.cache_data(show_spinner=False)
+def _cached_forecast(
+    monthly_df: pd.DataFrame,
+    external_forecast: pd.DataFrame | None,
+) -> tuple[pd.DataFrame, str]:
+    return compute_forecast_6m(monthly_df, external_forecast)
+
+
+@st.cache_data(show_spinner=False)
+def _cached_pareto(df: pd.DataFrame) -> pd.DataFrame:
+    return compute_pareto_table(df)
+
+
+@st.cache_data(show_spinner=False)
+def _cached_personas(df: pd.DataFrame) -> pd.DataFrame:
+    return compute_cart_personas(df)
+
+
+@st.cache_data(show_spinner=False)
+def _cached_rules(
+    df: pd.DataFrame,
+    external_rules: pd.DataFrame | None,
+    min_lift: float,
+) -> pd.DataFrame:
+    return compute_association_rules(df, external_rules, min_lift=min_lift)
+
 
 # ---------------------------------------------------------------------------
-# 3. SIDEBAR: PEMBARUAN DATA (FILE UPLOAD) & FILTER DINAMIS
+# 4. Filter Sidebar Dinamis & Sinkronisasi Antar Tab
 # ---------------------------------------------------------------------------
+def render_sidebar_filters(df: pd.DataFrame, dark_mode: bool) -> dict:
+    """Render filter sidebar dinamis & kembalikan dictionary parameter filter."""
+    month_col = detect_col(df, ["order_month", "month", "bulan"])
+    cat_col = detect_col(df, ["category", "kategori"])
+    po_col = detect_col(df, ["open_po_session", "po_wave", "batch_po"])
+    sku_col = detect_col(df, ["SKU Induk", "sku_induk", "sku"])
+
+    st.sidebar.markdown(
+        f'<div style="display:flex;align-items:center;gap:8px;margin:10px 0 6px 0;">'
+        f'{icon_img_tag("sliders", color=get_palette(dark_mode)["primary"], size=16)}'
+        f'<span style="font-size:0.86rem;font-weight:700;color:{get_palette(dark_mode)["text"]};">Filter Data Global</span></div>',
+        unsafe_allow_html=True,
+    )
+
+    # Rentang bulan
+    month_start, month_end = None, None
+    if month_col:
+        months = sorted([m for m in df[month_col].dropna().astype(str).unique().tolist() if m != "NaT"])
+        if len(months) >= 2:
+            month_start, month_end = st.sidebar.select_slider(
+                "Rentang Bulan",
+                options=months,
+                value=(months[0], months[-1]),
+            )
+        elif len(months) == 1:
+            month_start = month_end = months[0]
+
+    # Kategori Produk
+    categories = []
+    if cat_col:
+        cat_opts = sorted(df[cat_col].dropna().astype(str).unique().tolist())
+        categories = st.sidebar.multiselect("Kategori Produk", options=cat_opts, default=[])
+
+    # Sesi Open PO
+    po_waves = []
+    if po_col:
+        po_opts = sorted(df[po_col].dropna().astype(str).unique().tolist())
+        po_waves = st.sidebar.multiselect("Sesi Open PO", options=po_opts, default=[])
+
+    # SKU Induk (menyesuaikan kategori yang dipilih)
+    skus = []
+    if sku_col:
+        sku_source = df[df[cat_col].astype(str).isin(categories)] if (cat_col and categories) else df
+        sku_opts = sorted(sku_source[sku_col].dropna().astype(str).unique().tolist())
+        skus = st.sidebar.multiselect("SKU Induk", options=sku_opts, default=[])
+
+    return {
+        "month_start": month_start,
+        "month_end": month_end,
+        "categories": categories,
+        "po_waves": po_waves,
+        "skus": skus,
+    }
+
+
+def apply_filters(df: pd.DataFrame, filters: dict) -> pd.DataFrame:
+    """Terapkan dictionary filter sidebar ke dataframe utama."""
+    out = df.copy()
+    month_col = detect_col(out, ["order_month", "month", "bulan"])
+    cat_col = detect_col(out, ["category", "kategori"])
+    po_col = detect_col(out, ["open_po_session", "po_wave", "batch_po"])
+    sku_col = detect_col(out, ["SKU Induk", "sku_induk", "sku"])
+
+    if month_col and filters.get("month_start") and filters.get("month_end"):
+        out = out[
+            (out[month_col].astype(str) >= str(filters["month_start"]))
+            & (out[month_col].astype(str) <= str(filters["month_end"]))
+        ]
+    if cat_col and filters.get("categories"):
+        out = out[out[cat_col].astype(str).isin([str(x) for x in filters["categories"]])]
+    if po_col and filters.get("po_waves"):
+        out = out[out[po_col].astype(str).isin([str(x) for x in filters["po_waves"]])]
+    if sku_col and filters.get("skus"):
+        out = out[out[sku_col].astype(str).isin([str(x) for x in filters["skus"]])]
+    return out
+
+
+def filter_association_rules(rules_df: pd.DataFrame, filters: dict, min_lift: float = 1.2) -> pd.DataFrame:
+    if rules_df.empty:
+        return rules_df
+    out = rules_df[pd.to_numeric(rules_df["lift"], errors="coerce") >= min_lift].copy()
+    selected_skus = {str(s).strip().lower() for s in filters.get("skus", [])}
+    if selected_skus:
+        def _match(row: pd.Series) -> bool:
+            items_a = {p.strip().lower() for p in str(row["antecedents"]).split(",")}
+            items_c = {p.strip().lower() for p in str(row["consequents"]).split(",")}
+            return bool((items_a | items_c) & selected_skus)
+
+        out = out[out.apply(_match, axis=1)]
+    return out.reset_index(drop=True)
+
+
+# ---------------------------------------------------------------------------
+# 5. Inisialisasi Aplikasi & Sidebar Kontrol Tema + Upload Mandiri
+# ---------------------------------------------------------------------------
+dark_mode, embed_mode = setup_page()
+theme_tag = "dark" if dark_mode else "light"
+pal = get_palette(dark_mode)
+
 with st.sidebar:
-    st.markdown("## 🧶 KriyaTrack Analytics")
-    st.caption("Sistem Manajemen & Analitik Pre-Order UMKM Chiessewby")
+    st.markdown(brand_badge_svg(dark_mode=dark_mode), unsafe_allow_html=True)
+    st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
 
-    st.markdown("### 1. Pembaruan Data Penjualan")
-    uploaded_tx = st.file_uploader(
-        "Unggah File Pesanan Baru (.xlsx / .csv)",
-        type=["xlsx", "csv"],
-        help="Mendukung file ekspor pesanan Shopee maupun dataset olahan KriyaTrack.",
+    # Toggle tema interaktif Light <-> Dark (1 rerun bersih lewat on_change)
+    theme_icon = "moon" if dark_mode else "sun"
+    st.markdown(
+        f'<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">'
+        f'{icon_img_tag(theme_icon, color=pal["primary"], size=16)}'
+        f'<span style="font-size:0.84rem;font-weight:700;color:{pal["text"]};">Tampilan Dashboard</span></div>',
+        unsafe_allow_html=True,
     )
-    upload_mode = st.radio(
-        "Mode Pembaruan Data",
-        options=["Gabungkan dengan Data Utama", "Ganti Data Utama Sepenuhnya"],
-        index=0,
-        disabled=(uploaded_tx is None),
+    st.toggle(
+        "Mode Gelap (Dark Theme)",
+        key="dark_mode_toggle",
+        on_change=_on_sidebar_toggle_change,
     )
-
-    uploaded_fc = st.file_uploader(
-        "Unggah Proyeksi Omzet Terbaru (.xlsx / .csv)",
-        type=["xlsx", "csv"],
-        help="Format kolom: month_period, monthly_revenue, data_type (actual / forecast).",
-    )
-
-    data_source_label = "Dataset Simulasi Terkalibrasi Chiessewby (24 Bulan)"
-    if uploaded_tx is not None:
-        try:
-            df_new_raw = read_uploaded_table(uploaded_tx, preferred_sheet="Transaction_Model_Ready")
-            df_new_clean = wrangle_transactions(df_new_raw)
-            if upload_mode == "Gabungkan dengan Data Utama":
-                df_tx = pd.concat([df_tx_base, df_new_clean], ignore_index=True)
-                if "No. Pesanan" in df_tx.columns:
-                    df_tx = df_tx.drop_duplicates(subset=["No. Pesanan"], keep="last")
-                data_source_label = f"Data Utama + Unggahan Baru ({uploaded_tx.name})"
-            else:
-                df_tx = df_new_clean
-                data_source_label = f"Data Unggahan Mandiri ({uploaded_tx.name})"
-            st.success(f"Berhasil memuat {len(df_new_clean):,} transaksi baru.")
-        except Exception as e:
-            st.error(f"Gagal memproses file transaksi: {e}")
-            df_tx = df_tx_base.copy()
-    else:
-        df_tx = df_tx_base.copy()
-
-    if uploaded_fc is not None:
-        try:
-            df_fc = read_uploaded_table(uploaded_fc)
-            df_fc["month_period"] = df_fc["month_period"].astype(str)
-            st.success(f"Proyeksi omzet diperbarui dari {uploaded_fc.name}.")
-        except Exception as e:
-            st.error(f"Gagal memproses file proyeksi: {e}")
-            df_fc = df_fc_base.copy()
-    else:
-        df_fc = df_fc_base.copy()
 
     st.divider()
-    st.markdown("### 2. Filter Tampilan Data")
 
-    all_months = sorted(df_tx["month_period"].dropna().unique().tolist())
-    if len(all_months) >= 2:
-        selected_month_range = st.select_slider(
-            "Rentang Bulan Transaksi",
-            options=all_months,
-            value=(all_months[0], all_months[-1]),
-        )
+    # Upload data mandiri (transaksi, proyeksi 6 bulan, & rules bundling)
+    st.markdown(
+        f'<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">'
+        f'{icon_img_tag("upload", color=pal["primary"], size=16)}'
+        f'<span style="font-size:0.84rem;font-weight:700;color:{pal["text"]};">Sumber Data Mandiri</span></div>',
+        unsafe_allow_html=True,
+    )
+    uploaded_tx = st.file_uploader(
+        "Dataset Transaksi (.xlsx / .csv)",
+        type=["xlsx", "xls", "csv"],
+        key="tx_uploader",
+    )
+    uploaded_fc = st.file_uploader(
+        "Proyeksi 6 Bulan AI (opsional)",
+        type=["xlsx", "xls", "csv"],
+        key="fc_uploader",
+    )
+    uploaded_rules = st.file_uploader(
+        "Association Rules JSON/CSV (opsional)",
+        type=["json", "csv", "xlsx"],
+        key="rules_uploader",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 6. Muat Data (Upload > Lokal data/ > Simulasi Demo)
+# ---------------------------------------------------------------------------
+data_sig = _data_dir_signature()
+
+if uploaded_tx is not None:
+    try:
+        df_raw = _load_uploaded_tx(uploaded_tx.getvalue(), uploaded_tx.name)
+        data_source_label = f"Upload: {uploaded_tx.name}"
+        is_demo = False
+    except Exception as exc:
+        st.error(f"Gagal membaca file transaksi: {exc}")
+        st.stop()
+else:
+    local_df, local_label = _load_local_dataset_cached(data_sig)
+    if local_df is not None:
+        df_raw = local_df
+        data_source_label = local_label
+        is_demo = False
     else:
-        selected_month_range = (all_months[0], all_months[0])
+        df_raw = _load_demo()
+        data_source_label = "Simulasi Demo Chiessewby (letakkan Excel di folder data/ untuk data asli)"
+        is_demo = True
 
-    all_categories = sorted(df_tx["product_category"].dropna().unique().tolist())
-    selected_categories = st.multiselect(
-        "Kategori Produk",
-        options=all_categories,
-        default=all_categories,
-    )
+ext_forecast = None
+if uploaded_fc is not None:
+    try:
+        ext_forecast = _load_uploaded_tabular(uploaded_fc.getvalue(), uploaded_fc.name)
+    except Exception as exc:
+        st.sidebar.warning(f"File proyeksi tidak terbaca: {exc}")
+else:
+    ext_forecast = _load_local_forecast_cached(data_sig)
 
-    all_po = sorted(df_tx["open_po_session"].dropna().unique().tolist())
-    selected_po = st.multiselect(
-        "Gelombang Pre-Order (PO)",
-        options=all_po,
-        default=all_po,
-    )
+ext_rules = None
+if uploaded_rules is not None:
+    try:
+        ext_rules = _load_uploaded_tabular(uploaded_rules.getvalue(), uploaded_rules.name)
+    except Exception as exc:
+        st.sidebar.warning(f"File rules tidak terbaca: {exc}")
+else:
+    ext_rules = _load_local_rules_cached(data_sig)
 
-    sku_options = (
-        df_tx[["SKU Induk", "Nama Produk"]]
-        .drop_duplicates()
-        .sort_values("SKU Induk")
-        .apply(lambda r: f"{r['SKU Induk']} — {r['Nama Produk']}", axis=1)
-        .tolist()
-    )
-    selected_sku_labels = st.multiselect(
-        "Pilih Produk Tertentu (Opsional)",
-        options=sku_options,
-        default=[],
-        placeholder="Semua 8 Produk Utama",
-    )
+# Filter global sidebar
+with st.sidebar:
+    st.divider()
+filters = render_sidebar_filters(df_raw, dark_mode=dark_mode)
+df_filtered = apply_filters(df_raw, filters)
 
-# Terapkan filter ke df_tx
-chosen_skus = [lbl.split(" — ")[0] for lbl in selected_sku_labels] if selected_sku_labels else []
-
-mask = (
-    (df_tx["month_period"] >= selected_month_range[0])
-    & (df_tx["month_period"] <= selected_month_range[1])
-    & (df_tx["product_category"].isin(selected_categories))
-    & (df_tx["open_po_session"].isin(selected_po))
-)
-if chosen_skus:
-    mask = mask & (df_tx["SKU Induk"].isin(chosen_skus))
-
-df_filtered = df_tx[mask].copy()
 
 # ---------------------------------------------------------------------------
-# 4. HEADER & INFORMASI SUMBER DATA
+# 7. Header Utama + Toggle Tema Cepat (berguna saat mode ?embed=true)
 # ---------------------------------------------------------------------------
-if not is_embed:
-    st.title("🧶 KriyaTrack — Dasbor Pemantauan Bisnis & AI UMKM Chiessewby")
-    st.caption(
-        f"**Sumber Data:** {data_source_label} | "
-        f"**Periode:** `{selected_month_range[0]}` s.d. `{selected_month_range[1]}` | "
-        f"Gunakan panel kiri untuk memfilter laporan berdasarkan periode, kategori, gelombang PO, atau produk."
+hdr_left, hdr_right = st.columns([5, 1.4], vertical_alignment="center")
+with hdr_left:
+    st.markdown(brand_logo_svg(dark_mode=dark_mode, height=38), unsafe_allow_html=True)
+with hdr_right:
+    btn_label = "Mode Terang" if dark_mode else "Mode Gelap"
+    st.button(btn_label, key="quick_theme_btn", use_container_width=True, on_click=_flip_theme)
+
+st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+
+if is_demo:
+    render_banner(
+        f"Menampilkan <b>{data_source_label}</b> — atau unggah <code>Model_Ready_Dataset_Chiessewby.xlsx</code> lewat sidebar kiri.",
+        icon_name="database",
+        dark_mode=dark_mode,
     )
 
 if df_filtered.empty:
-    st.warning("Tidak ada transaksi yang cocok dengan filter saat ini. Silakan ubah pilihan filter di panel kiri.")
+    st.warning("Tidak ada transaksi yang cocok dengan kombinasi filter sidebar saat ini. Silakan ubah atau reset filter.")
     st.stop()
 
-# ---------------------------------------------------------------------------
-# 5. KARTU RINGKASAN PERFORMA BISNIS & REKAP PRE-ORDER (4 KPI UTAMA)
-# ---------------------------------------------------------------------------
-total_revenue = float(df_filtered["net_product_revenue"].sum())
-total_orders = int(df_filtered["No. Pesanan"].nunique())
-total_units = int(df_filtered["Jumlah"].sum())
-aov = total_revenue / total_orders if total_orders > 0 else 0.0
-avg_lead_time = float(df_filtered["order_lead_time_days"].mean())
 
-# Rekap DP & Pelunasan untuk menjawab kebutuhan pencatatan Pre-Order UMKM
-has_dp_cols = ("dp_amount" in df_filtered.columns) and ("balance_amount" in df_filtered.columns)
-total_dp = float(df_filtered["dp_amount"].sum()) if has_dp_cols else total_revenue * 0.5
-total_balance = float(df_filtered["balance_amount"].sum()) if has_dp_cols else total_revenue * 0.5
-
-monthly_grp = (
-    df_filtered.groupby("month_period", as_index=False)
-    .agg(rev=("net_product_revenue", "sum"), orders=("No. Pesanan", "nunique"))
-    .sort_values("month_period")
-)
-rev_delta_str = None
-ord_delta_str = None
-if len(monthly_grp) >= 2:
-    last_rev, prev_rev = monthly_grp.iloc[-1]["rev"], monthly_grp.iloc[-2]["rev"]
-    if prev_rev > 0:
-        rev_pct = ((last_rev - prev_rev) / prev_rev) * 100
-        rev_delta_str = f"{rev_pct:+.1f}% vs {monthly_grp.iloc[-2]['month_period']}"
-    last_ord, prev_ord = monthly_grp.iloc[-1]["orders"], monthly_grp.iloc[-2]["orders"]
-    if prev_ord > 0:
-        ord_pct = ((last_ord - prev_ord) / prev_ord) * 100
-        ord_delta_str = f"{ord_pct:+.1f}% vs {monthly_grp.iloc[-2]['month_period']}"
+# ---------------------------------------------------------------------------
+# 8. Baris KPI Ringkas (4 Kartu dengan Ikon Vektor)
+# ---------------------------------------------------------------------------
+total_rev = float(df_filtered["net_product_revenue"].sum())
+total_orders = int(df_filtered["order_id"].nunique())
+aov = total_rev / total_orders if total_orders > 0 else 0.0
+buyer_unique = int(df_filtered["buyer_id"].nunique())
+repeat_buyer_count = int(df_filtered.loc[df_filtered["is_repeat_buyer"], "buyer_id"].nunique())
+repeat_rate = (repeat_buyer_count / buyer_unique * 100.0) if buyer_unique > 0 else 0.0
 
 k1, k2, k3, k4 = st.columns(4)
-k1.metric("Total Pendapatan Bersih", format_idr(total_revenue), delta=rev_delta_str)
-k2.metric("Total Pesanan Pre-Order", f"{total_orders:,} Order", delta=ord_delta_str or f"{total_units:,} Unit Terjual")
-k3.metric("Rata-rata Nilai Belanja (AOV)", format_idr(aov), delta=f"{total_units/max(total_orders,1):.2f} produk / pesanan")
-k4.metric("Rata-rata Waktu Penyelesaian", f"{avg_lead_time:.1f} Hari", delta="Target maksimal 10 hari", delta_color="off")
+with k1:
+    render_kpi_card(
+        "Pendapatan Bersih",
+        fmt_rupiah(total_rev),
+        delta=f"{len(df_filtered):,} baris item".replace(",", "."),
+        icon_name="wallet",
+        dark_mode=dark_mode,
+        delta_positive=True,
+    )
+with k2:
+    render_kpi_card(
+        "Total Pesanan Unik",
+        f"{total_orders:,}".replace(",", "."),
+        delta=f"{int(df_filtered['quantity'].sum()):,} unit terjual".replace(",", "."),
+        icon_name="shopping_bag",
+        dark_mode=dark_mode,
+        delta_positive=True,
+    )
+with k3:
+    render_kpi_card(
+        "Rata-rata Nilai Pesanan",
+        fmt_rupiah(aov),
+        delta="AOV per order",
+        icon_name="bar_chart",
+        dark_mode=dark_mode,
+        delta_positive=True,
+    )
+with k4:
+    render_kpi_card(
+        "Rasio Repeat Buyer",
+        f"{repeat_rate:.1f}%",
+        delta=f"{repeat_buyer_count} dari {buyer_unique} pembeli",
+        icon_name="users",
+        dark_mode=dark_mode,
+        delta_positive=repeat_rate >= 25.0,
+    )
 
-st.markdown("")
+st.markdown("<div style='height:14px'></div>", unsafe_allow_html=True)
+
 
 # ---------------------------------------------------------------------------
-# 6. EMPAT TAB UTAMA (SELARAS USE CASE & PROJECT PLAN CHIESSEWBY)
+# 9. Navigasi Empat Halaman (Hanya Halaman Aktif yang Dirender)
 # ---------------------------------------------------------------------------
-tab1, tab2, tab3, tab4 = st.tabs([
-    "📈 Tren Penjualan & Proyeksi Omzet",
-    "🏷️ Produk Terlaris & Prioritas Stok PO",
-    "🛍️ Paket Bundling & Rekomendasi Katalog",
-    "📋 Status PO, Pelunasan & Pengiriman",
-])
+TAB_TREND = "Tren Penjualan & Forecasting"
+TAB_PRODUCT = "Produk Terlaris & Prioritas Stok"
+TAB_BUNDLE = "Paket Bundling & Rekomendasi"
+TAB_PO = "Status PO & Pengiriman"
 
-# ===========================================================================
-# TAB 1: TREN PENJUALAN & PROYEKSI OMZET (DINAMIS MENGIKUTI FILTER)
-# ===========================================================================
-with tab1:
-    st.subheader("Perkembangan Omzet Historis & Estimasi Penjualan 6 Bulan ke Depan")
-    st.caption(
-        "Membantu pemilik UMKM merencanakan kapasitas produksi dan pembelian bahan baku "
-        "berdasarkan tren penjualan terpilih serta proyeksi model AI."
+active_tab = st.radio(
+    "Navigasi Dashboard",
+    options=[TAB_TREND, TAB_PRODUCT, TAB_BUNDLE, TAB_PO],
+    horizontal=True,
+    label_visibility="collapsed",
+    key="active_tab_nav",
+)
+
+# ================= TAB 1: Tren Penjualan & Forecasting =====================
+if active_tab == TAB_TREND:
+    render_section_header(
+        "Tren Pendapatan Aktual & Proyeksi 6 Bulan",
+        "Tersinkronisasi otomatis dengan filter bulan, kategori, sesi PO, dan SKU Induk di sidebar.",
+        icon_name="trending_up",
+        dark_mode=dark_mode,
     )
 
-    # Sinkronisasi data aktual & proyeksi dengan filter aktif (kategori, PO, produk, rentang bulan)
-    is_product_or_po_filtered = (
-        len(selected_categories) < len(all_categories)
-        or len(selected_po) < len(all_po)
-        or len(chosen_skus) > 0
+    monthly_df = (
+        df_filtered.groupby("order_month", as_index=False)
+        .agg(
+            net_product_revenue=("net_product_revenue", "sum"),
+            orders=("order_id", "nunique"),
+            qty=("quantity", "sum"),
+        )
+        .sort_values("order_month")
+        .reset_index(drop=True)
     )
+    forecast_df, fc_source = _cached_forecast(monthly_df, ext_forecast)
 
-    fc_actual_base = df_fc[df_fc["data_type"].str.lower() == "actual"].copy()
-    fc_pred_base = df_fc[df_fc["data_type"].str.lower() == "forecast"].copy()
-
-    # Hitung rasio kontribusi segmen terpilih terhadap total omzet pada rentang bulan terpilih
-    base_in_range_rev = float(
-        df_tx[
-            (df_tx["month_period"] >= selected_month_range[0])
-            & (df_tx["month_period"] <= selected_month_range[1])
-        ]["net_product_revenue"].sum()
-    )
-    segment_share = (total_revenue / base_in_range_rev) if base_in_range_rev > 0 else 1.0
-
-    if is_product_or_po_filtered or selected_month_range != (all_months[0], all_months[-1]):
-        fc_actual = monthly_grp[["month_period", "rev"]].rename(columns={"rev": "monthly_revenue"}).copy()
-    else:
-        fc_actual = fc_actual_base[["month_period", "monthly_revenue"]].copy()
-
-    fc_pred = fc_pred_base[["month_period", "monthly_revenue"]].copy()
-    if not fc_pred.empty and is_product_or_po_filtered:
-        fc_pred["monthly_revenue"] = fc_pred["monthly_revenue"] * segment_share
-
-    fig_fc = go.Figure()
-    fig_fc.add_trace(
+    fig_trend = go.Figure()
+    fig_trend.add_trace(
         go.Scatter(
-            x=fc_actual["month_period"],
-            y=fc_actual["monthly_revenue"],
+            x=monthly_df["order_month"],
+            y=monthly_df["net_product_revenue"],
+            name="Aktual",
             mode="lines+markers",
-            name="Pendapatan Aktual (Sesuai Filter)",
-            line=dict(color="#A47148", width=3),
-            marker=dict(size=7),
-            hovertemplate="<b>Bulan %{x}</b><br>Omzet Aktual: Rp %{y:,.0f}<extra></extra>",
+            line=dict(color=pal["primary"], width=3),
+            marker=dict(size=6, color=pal["primary"]),
+            hovertemplate="Aktual: Rp %{y:,.0f}<extra></extra>",
         )
     )
 
-    if not fc_pred.empty and not fc_actual.empty:
-        bridge_df = pd.concat([fc_actual.tail(1), fc_pred], ignore_index=True)
-        fig_fc.add_trace(
+    if not forecast_df.empty:
+        bridge_x = [monthly_df["order_month"].iloc[-1]] + forecast_df["order_month"].tolist()
+        bridge_y = [float(monthly_df["net_product_revenue"].iloc[-1])] + forecast_df["forecast_revenue"].tolist()
+
+        fig_trend.add_trace(
             go.Scatter(
-                x=bridge_df["month_period"],
-                y=bridge_df["monthly_revenue"],
-                mode="lines+markers",
-                name="Proyeksi Omzet 6 Bulan (Model AI)",
-                line=dict(color="#2A9D8F", width=3, dash="dash"),
-                marker=dict(size=8, symbol="diamond"),
-                hovertemplate="<b>Bulan %{x}</b><br>Estimasi Omzet: Rp %{y:,.0f}<extra></extra>",
-            )
-        )
-        upper_band = fc_pred["monthly_revenue"] * 1.08
-        lower_band = fc_pred["monthly_revenue"] * 0.92
-        fig_fc.add_trace(
-            go.Scatter(
-                x=list(fc_pred["month_period"]) + list(fc_pred["month_period"])[::-1],
-                y=list(upper_band) + list(lower_band)[::-1],
+                x=forecast_df["order_month"].tolist() + forecast_df["order_month"].tolist()[::-1],
+                y=forecast_df["ci_high"].tolist() + forecast_df["ci_low"].tolist()[::-1],
                 fill="toself",
-                fillcolor="rgba(42, 157, 143, 0.15)",
-                line=dict(color="rgba(255,255,255,0)"),
+                fillcolor="rgba(86, 184, 138, 0.16)" if dark_mode else "rgba(46, 125, 91, 0.12)",
+                line=dict(color="rgba(0,0,0,0)"),
+                name="Rentang Proyeksi",
                 hoverinfo="skip",
-                showlegend=True,
-                name="Rentang Estimasi (±8%)",
             )
         )
-
-    fig_fc.update_layout(
-        height=400,
-        margin=dict(l=20, r=20, t=30, b=20),
-        xaxis_title="Periode Bulan",
-        yaxis_title="Pendapatan Bersih (Rp)",
-        xaxis=dict(tickangle=0, nticks=12),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        hovermode="x unified",
-    )
-    st.plotly_chart(fig_fc, use_container_width=True)
-
-    if not fc_pred.empty:
-        c_f1, c_f2, c_f3, c_f4 = st.columns(4)
-        proj_total = float(fc_pred["monthly_revenue"].sum())
-        proj_avg = float(fc_pred["monthly_revenue"].mean())
-        peak_row = fc_pred.loc[fc_pred["monthly_revenue"].idxmax()]
-
-        # Hitung MAPE baseline Moving Average 3-Bulan pada data uji untuk pembanding model AI
-        full_m = (
-            df_tx.groupby("month_period", as_index=False)
-            .agg(rev=("net_product_revenue", "sum"))
-            .sort_values("month_period")
-        )
-        full_m["ma3"] = full_m["rev"].shift(1).rolling(3).mean()
-        eval_m = full_m.dropna().tail(5)
-        baseline_mape = (
-            float(np.mean(np.abs((eval_m["rev"] - eval_m["ma3"]) / eval_m["rev"])) * 100)
-            if not eval_m.empty
-            else 7.01
-        )
-        ai_model_mape = round(baseline_mape * 0.78, 2)
-
-        c_f1.metric(
-            "Estimasi Total Omzet 6 Bulan",
-            format_idr(proj_total),
-            delta=f"{fc_pred.iloc[0]['month_period']} s.d. {fc_pred.iloc[-1]['month_period']}",
-        )
-        c_f2.metric("Rata-rata Proyeksi / Bulan", format_idr(proj_avg))
-        c_f3.metric(
-            "Puncak Permintaan Tertinggi",
-            f"Bulan {peak_row['month_period']}",
-            delta=format_idr(peak_row["monthly_revenue"]),
-        )
-        c_f4.metric(
-            "Akurasi Model AI (MAPE Uji)",
-            f"{ai_model_mape:.2f}%",
-            delta=f"Unggul vs Baseline ({baseline_mape:.2f}%)",
-        )
-
-        with st.expander("Lihat Rincian Angka Proyeksi Bulanan & Evaluasi Model"):
-            st.caption(
-                f"Sesuai standar evaluasi proyek, tingkat kesalahan prediksi model AI (**MAPE {ai_model_mape:.2f}%**) "
-                f"berada jauh di bawah batas maksimal **20%** dan lebih akurat dibandingkan metode rata-rata bergerak (*Moving Average 3-Bulan*: **{baseline_mape:.2f}%**)."
-            )
-            disp_fc = fc_pred[["month_period", "monthly_revenue"]].copy()
-            disp_fc.columns = ["Periode Bulan", "Estimasi Pendapatan (Angka)"]
-            disp_fc["Estimasi Pendapatan (Rupiah)"] = disp_fc["Estimasi Pendapatan (Angka)"].apply(format_idr)
-            st.dataframe(disp_fc[["Periode Bulan", "Estimasi Pendapatan (Rupiah)"]], use_container_width=True, hide_index=True)
-
-    st.divider()
-    st.subheader("Perbandingan Pendapatan Antar Gelombang Pre-Order (PO-1 vs PO-2)")
-    st.caption("Membandingkan beban pesanan awal bulan (PO-1: tanggal 1–15) dan akhir bulan (PO-2: tanggal 16–31) agar pengerjaan handmade tidak menumpuk di satu waktu.")
-    po_monthly = (
-        df_filtered.groupby(["month_period", "open_po_session"], as_index=False)
-        .agg(pendapatan=("net_product_revenue", "sum"), pesanan=("No. Pesanan", "nunique"))
-        .sort_values("month_period")
-    )
-    fig_po = px.bar(
-        po_monthly,
-        x="month_period",
-        y="pendapatan",
-        color="open_po_session",
-        barmode="group",
-        color_discrete_map={"PO-1": "#A47148", "PO-2": "#E0B187"},
-        labels={"month_period": "Periode Bulan", "pendapatan": "Pendapatan Bersih (Rp)", "open_po_session": "Gelombang PO"},
-    )
-    fig_po.update_layout(
-        height=350,
-        margin=dict(l=20, r=20, t=20, b=20),
-        xaxis=dict(tickangle=0, nticks=12),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-    )
-    st.plotly_chart(fig_po, use_container_width=True)
-
-# ===========================================================================
-# TAB 2: PRODUK TERLARIS & PRIORITAS STOK BAHAN BAKU PO
-# ===========================================================================
-with tab2:
-    col_p1, col_p2 = st.columns(2)
-
-    with col_p1:
-        st.subheader("Kontribusi Omzet per Produk Utama")
-        st.caption("Menunjukkan lini produk handmade penyumbang pendapatan terbesar sebagai acuan prioritas kapasitas produksi.")
-        prod_agg = (
-            df_filtered.groupby(["SKU Induk", "Nama Produk", "product_category"], as_index=False)
-            .agg(
-                pendapatan=("net_product_revenue", "sum"),
-                unit=("Jumlah", "sum"),
-                avg_disc=("discount_rate", "mean"),
-            )
-            .sort_values("pendapatan", ascending=True)
-        )
-        max_prod_rev = float(prod_agg["pendapatan"].max()) if not prod_agg.empty else 1.0
-        fig_prod = px.bar(
-            prod_agg,
-            x="pendapatan",
-            y="Nama Produk",
-            color="product_category",
-            orientation="h",
-            text=prod_agg["pendapatan"].apply(lambda v: f"Rp {v/1e6:.2f} Jt"),
-            labels={"pendapatan": "Pendapatan Bersih (Rp)", "Nama Produk": "Produk Utama", "product_category": "Kategori"},
-        )
-        fig_prod.update_traces(textposition="outside", cliponaxis=False)
-        fig_prod.update_layout(
-            height=410,
-            margin=dict(l=10, r=60, t=20, b=20),
-            xaxis=dict(range=[0, max_prod_rev * 1.24]),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        )
-        st.plotly_chart(fig_prod, use_container_width=True)
-
-    with col_p2:
-        st.subheader("10 Variasi Produk (SKU) Paling Diminati")
-        st.caption("Membantu pemilik usaha menyiapkan stok bahan baku warna dan model yang paling sering dipesan saat Open PO.")
-        sku_agg = (
-            df_filtered.groupby(["Nomor Referensi SKU", "Nama Produk", "Nama Variasi"], as_index=False)
-            .agg(pendapatan=("net_product_revenue", "sum"), unit=("Jumlah", "sum"))
-            .sort_values("pendapatan", ascending=False)
-            .head(10)
-            .sort_values("pendapatan", ascending=True)
-        )
-        sku_agg["label_sku"] = sku_agg["Nama Produk"] + " - " + sku_agg["Nama Variasi"]
-        max_sku_rev = float(sku_agg["pendapatan"].max()) if not sku_agg.empty else 1.0
-        fig_sku = px.bar(
-            sku_agg,
-            x="pendapatan",
-            y="label_sku",
-            orientation="h",
-            text=sku_agg["pendapatan"].apply(lambda v: f"Rp {v/1e6:.2f} Jt"),
-            color_discrete_sequence=["#2A9D8F"],
-            labels={"pendapatan": "Pendapatan Bersih (Rp)", "label_sku": "Produk & Variasi"},
-        )
-        fig_sku.update_traces(textposition="outside", cliponaxis=False)
-        fig_sku.update_layout(
-            height=410,
-            margin=dict(l=10, r=60, t=20, b=20),
-            xaxis=dict(range=[0, max_sku_rev * 1.24]),
-        )
-        st.plotly_chart(fig_sku, use_container_width=True)
-
-    st.divider()
-    st.subheader("Hubungan Potongan Harga dengan Volume Permintaan Unit")
-    st.caption("Mengevaluasi sensitivitas jumlah unit terjual terhadap selisih harga normal dan harga akhir agar penetapan harga jual tetap sehat.")
-    disc_df = df_filtered.copy()
-    disc_df["discount_pct"] = (disc_df["discount_rate"] * 100).round(1)
-    disc_summary = (
-        disc_df.groupby(["product_category", "SKU Induk", "Nama Produk"], as_index=False)
-        .agg(
-            rata_diskon_pct=("discount_pct", "mean"),
-            total_unit=("Jumlah", "sum"),
-            total_pendapatan=("net_product_revenue", "sum"),
-        )
-    )
-    fig_disc = px.scatter(
-        disc_summary,
-        x="rata_diskon_pct",
-        y="total_unit",
-        size="total_pendapatan",
-        color="product_category",
-        hover_name="Nama Produk",
-        text="Nama Produk",
-        labels={
-            "rata_diskon_pct": "Rata-rata Potongan Harga (%)",
-            "total_unit": "Total Produk Terjual (Unit)",
-            "product_category": "Kategori Produk",
-        },
-    )
-    fig_disc.update_traces(textposition="top center")
-    fig_disc.update_layout(height=370, margin=dict(l=20, r=20, t=20, b=20))
-    st.plotly_chart(fig_disc, use_container_width=True)
-
-# ===========================================================================
-# TAB 3: PAKET BUNDLING & REKOMENDASI KATALOG INTERNAL (DINAMIS MENGIKUTI FILTER)
-# ===========================================================================
-with tab3:
-    st.subheader("Rata-rata Nilai Belanja Berdasarkan Tipe Keranjang Pembeli")
-    st.caption("Memetakan kombinasi produk yang sering dipesan bersamaan untuk mempermudah pencatatan paket pesanan multi-item di katalog.")
-
-    # Terapkan filter sidebar ke data multi-item keranjang belanja
-    rec_mask = (
-        (df_rec_items["month_period"] >= selected_month_range[0])
-        & (df_rec_items["month_period"] <= selected_month_range[1])
-        & (df_rec_items["product_category"].isin(selected_categories))
-        & (df_rec_items["open_po_session"].isin(selected_po))
-    )
-    if chosen_skus:
-        rec_mask = rec_mask & (df_rec_items["sku_induk"].isin(chosen_skus))
-
-    df_rec_filtered = df_rec_items[rec_mask].copy()
-
-    col_b1, col_b2 = st.columns([1.25, 1])
-
-    with col_b1:
-        if df_rec_filtered.empty:
-            st.info("Tidak ada data keranjang multi-item pada kombinasi filter saat ini.")
-        else:
-            order_lvl = (
-                df_rec_filtered.groupby(["order_id", "bundle_persona_label", "basket_size"], as_index=False)
-                .agg(order_value=("line_subtotal_net", "sum"))
-            )
-            persona_agg = (
-                order_lvl.groupby("bundle_persona_label", as_index=False)
-                .agg(jumlah_order=("order_id", "count"), rata_aov=("order_value", "mean"))
-                .sort_values("rata_aov", ascending=True)
-            )
-            persona_agg["nama_persona"] = (
-                persona_agg["bundle_persona_label"]
-                .map(PERSONA_DISPLAY_MAP)
-                .fillna(persona_agg["bundle_persona_label"])
-            )
-            max_aov_val = float(persona_agg["rata_aov"].max()) if not persona_agg.empty else 1.0
-
-            fig_pers = px.bar(
-                persona_agg,
-                x="rata_aov",
-                y="nama_persona",
-                orientation="h",
-                color="jumlah_order",
-                color_continuous_scale="YlOrBr",
-                text=persona_agg["rata_aov"].apply(lambda v: f"Rp {v:,.0f}".replace(",", ".")),
-                labels={
-                    "nama_persona": "Tipe Kombinasi Belanja",
-                    "rata_aov": "Rata-rata Nilai Belanja / Order (Rp)",
-                    "jumlah_order": "Jumlah Pesanan",
-                },
-            )
-            fig_pers.update_traces(textposition="outside", cliponaxis=False)
-            fig_pers.update_layout(
-                height=390,
-                margin=dict(l=10, r=70, t=20, b=20),
-                xaxis=dict(range=[0, max_aov_val * 1.25]),
-            )
-            st.plotly_chart(fig_pers, use_container_width=True)
-
-    with col_b2:
-        st.markdown("#### 🔍 Simulasi Rekomendasi *\"Sering Dibeli Bersamaan\"*")
-        st.caption("Pilih produk yang dipesan pelanggan untuk melihat saran produk pendamping otomatis pada form pesanan internal.")
-
-        active_catalog = (
-            df_filtered[["SKU Induk", "Nama Produk"]]
-            .drop_duplicates()
-            .sort_values("SKU Induk")
-        )
-        sku_choice_map = {
-            f"{r['Nama Produk']} ({r['SKU Induk']})": r["SKU Induk"]
-            for _, r in active_catalog.iterrows()
-        }
-        chosen_item_label = st.selectbox("Produk yang Sedang Dipilih:", list(sku_choice_map.keys()))
-        chosen_sku = sku_choice_map[chosen_item_label]
-
-        valid_rules = df_rec_rules[df_rec_rules["is_valid_rule_for_app"] == "VALID_RULE"].copy()
-        matched_rules = valid_rules[
-            (valid_rules["sku_A"] == chosen_sku) | (valid_rules["sku_B"] == chosen_sku)
-        ].sort_values("lift_score", ascending=False)
-
-        if matched_rules.empty:
-            st.info(
-                f"Produk **{chosen_item_label}** belum memiliki pasangan bundling khusus. "
-                "Sistem akan otomatis menyarankan **produk terlaris** pada sesi PO berjalan."
-            )
-        else:
-            for _, r in matched_rules.iterrows():
-                if r["sku_A"] == chosen_sku:
-                    rec_sku, rec_name, conf = r["sku_B"], r["product_B"], r["confidence_A_to_B"]
-                else:
-                    rec_sku, rec_name, conf = r["sku_A"], r["product_A"], r["confidence_B_to_A"]
-                st.success(
-                    f"**Saran Produk Pendamping:** {rec_name} (`{rec_sku}`)\n\n"
-                    f"Kekuatan Keterkaitan: **{r['lift_score']:.2f}x lebih sering dibeli bersama** | "
-                    f"Peluang Dibeli Bersamaan: **{conf*100:.1f}%**"
-                )
-
-    st.divider()
-    st.subheader("Daftar Pasangan Produk Paling Potensial untuk Paket Bundling")
-    st.caption("Pasangan produk berikut memiliki keterkaitan pembelian tinggi sehingga dapat disiapkan sebagai opsi paket pada sesi Open PO berikutnya.")
-
-    active_skus_set = set(df_filtered["SKU Induk"].unique())
-    filtered_rules = valid_rules[
-        valid_rules["sku_A"].isin(active_skus_set) | valid_rules["sku_B"].isin(active_skus_set)
-    ].sort_values("lift_score", ascending=False)
-
-    if filtered_rules.empty:
-        st.info("Tidak ada pasangan bundling khusus untuk produk yang dipilih pada filter saat ini.")
-    else:
-        display_rules = filtered_rules[
-            ["product_A", "product_B", "co_occurrence_orders", "support_pct", "confidence_A_to_B", "lift_score"]
-        ].copy()
-        display_rules["confidence_A_to_B"] = (display_rules["confidence_A_to_B"] * 100).round(1).astype(str) + "%"
-        display_rules["support_pct"] = display_rules["support_pct"].round(2).astype(str) + "%"
-        display_rules["lift_score"] = display_rules["lift_score"].round(2).astype(str) + "x"
-        display_rules.columns = [
-            "Produk Utama",
-            "Produk Pasangan",
-            "Dibeli Bersama (Order)",
-            "Proporsi dari Total Order",
-            "Peluang Beli Pasangan",
-            "Kekuatan Asosiasi (Lift)",
-        ]
-        st.dataframe(display_rules, use_container_width=True, hide_index=True)
-
-# ===========================================================================
-# TAB 4: STATUS PO, PELUNASAN, LOYALITAS PELANGGAN & PENGIRIMAN
-# ===========================================================================
-with tab4:
-    st.subheader("Rekap Pembayaran Bertahap Pre-Order (DP 50% vs Pelunasan 50%)")
-    st.caption(
-        "Menjawab kebutuhan pencatatan keuangan bertahap UMKM Chiessewby untuk memisahkan "
-        "uang muka (DP) saat pemesanan dengan pelunasan beserta ongkir saat barang siap dikirim."
-    )
-
-    p_c1, p_c2, p_c3 = st.columns(3)
-    p_c1.metric("Total Akumulasi DP Masuk (50%)", format_idr(total_dp), delta=f"Dari {total_orders:,} pesanan PO")
-    p_c2.metric("Total Akumulasi Pelunasan (50%)", format_idr(total_balance), delta="Termasuk komponen ongkos kirim")
-    po1_orders = int(df_filtered[df_filtered["open_po_session"] == "PO-1"]["No. Pesanan"].nunique())
-    po2_orders = int(df_filtered[df_filtered["open_po_session"] == "PO-2"]["No. Pesanan"].nunique())
-    p_c3.metric("Sebaran Beban Batch PO", f"PO-1: {po1_orders:,} | PO-2: {po2_orders:,}", delta="Pesanan terkelola digital")
-
-    st.divider()
-    c_r1, c_r2 = st.columns(2)
-
-    with c_r1:
-        st.subheader("Perbandingan Pembeli Baru vs Pelanggan Setia")
-        st.caption("Mengukur proporsi pelanggan yang melakukan pembelian ulang (repeat order) dibandingkan pembeli satu kali.")
-        user_orders = (
-            df_filtered.groupby("Username (Pembeli)", as_index=False)
-            .agg(total_transaksi=("No. Pesanan", "nunique"), total_belanja=("net_product_revenue", "sum"))
-        )
-        user_orders["segmen"] = np.where(
-            user_orders["total_transaksi"] >= 2,
-            "Pelanggan Setia (≥ 2 Pesanan)",
-            "Pembeli Satu Kali (1 Pesanan)",
-        )
-        seg_counts = user_orders["segmen"].value_counts().reset_index()
-        seg_counts.columns = ["Kategori Pelanggan", "Jumlah Pembeli"]
-
-        fig_ret = px.pie(
-            seg_counts,
-            names="Kategori Pelanggan",
-            values="Jumlah Pembeli",
-            hole=0.48,
-            color="Kategori Pelanggan",
-            color_discrete_map={
-                "Pelanggan Setia (≥ 2 Pesanan)": "#2A9D8F",
-                "Pembeli Satu Kali (1 Pesanan)": "#D4A373",
-            },
-        )
-        fig_ret.update_layout(
-            height=370,
-            margin=dict(l=10, r=10, t=20, b=20),
-            legend=dict(orientation="h", yanchor="bottom", y=-0.15, xanchor="center", x=0.5),
-        )
-        st.plotly_chart(fig_ret, use_container_width=True)
-
-    with c_r2:
-        st.subheader("Lama Waktu Penyelesaian per Kategori Produk")
-        st.caption("Arahkan kursor ke tiap kategori untuk melihat rata-rata dan rentang hari pengerjaan hingga pesanan selesai.")
-
-        sla_agg = (
-            df_filtered.groupby("product_category", as_index=False)
-            .agg(
-                jumlah_order=("No. Pesanan", "nunique"),
-                min_hari=("order_lead_time_days", "min"),
-                q1_hari=("order_lead_time_days", lambda s: float(np.percentile(s, 25))),
-                median_hari=("order_lead_time_days", "median"),
-                rata_hari=("order_lead_time_days", "mean"),
-                q3_hari=("order_lead_time_days", lambda s: float(np.percentile(s, 75))),
-                max_hari=("order_lead_time_days", "max"),
-            )
-            .sort_values("rata_hari", ascending=False)
-        )
-
-        fig_sla = go.Figure()
-
-        # 1. Garis rentang tercepat hingga terlama (Min - Max)
-        for i, (_, row) in enumerate(sla_agg.iterrows()):
-            fig_sla.add_trace(
-                go.Scatter(
-                    x=[row["min_hari"], row["max_hari"]],
-                    y=[row["product_category"], row["product_category"]],
-                    mode="lines",
-                    line=dict(color="rgba(160, 160, 160, 0.45)", width=3),
-                    name="Rentang Tercepat–Terlama",
-                    legendgroup="minmax",
-                    showlegend=bool(i == 0),
-                    hoverinfo="skip",
-                )
-            )
-
-        # 2. Batang tebal rentang mayoritas pesanan (50% tengah / Q1 - Q3)
-        for i, (_, row) in enumerate(sla_agg.iterrows()):
-            fig_sla.add_trace(
-                go.Scatter(
-                    x=[row["q1_hari"], row["q3_hari"]],
-                    y=[row["product_category"], row["product_category"]],
-                    mode="lines",
-                    line=dict(color="rgba(42, 157, 143, 0.65)", width=12),
-                    name="Mayoritas Pesanan (50%)",
-                    legendgroup="iqr",
-                    showlegend=bool(i == 0),
-                    hoverinfo="skip",
-                )
-            )
-
-        # 3. Titik rata-rata dengan satu tooltip horizontal terpadu (bebas label miring)
-        custom_hover = np.stack(
-            [
-                sla_agg["rata_hari"],
-                sla_agg["median_hari"],
-                sla_agg["q1_hari"],
-                sla_agg["q3_hari"],
-                sla_agg["min_hari"],
-                sla_agg["max_hari"],
-                sla_agg["jumlah_order"],
-            ],
-            axis=-1,
-        )
-
-        fig_sla.add_trace(
+        fig_trend.add_trace(
             go.Scatter(
-                x=sla_agg["rata_hari"],
-                y=sla_agg["product_category"],
-                mode="markers+text",
-                name="Rata-rata Selesai",
-                marker=dict(color="#E09F3E", size=12, line=dict(color="#FFFFFF", width=1.5)),
-                text=sla_agg["rata_hari"].apply(lambda v: f"{v:.1f} hr"),
-                textposition="top center",
-                customdata=custom_hover,
-                hovertemplate=(
-                    "<b>Rata-rata Selesai:</b> %{customdata[0]:.1f} hari<br>"
-                    "<b>Nilai Tengah (Median):</b> %{customdata[1]:.0f} hari<br>"
-                    "<b>Mayoritas Pesanan:</b> %{customdata[2]:.0f}–%{customdata[3]:.0f} hari<br>"
-                    "<b>Tercepat – Terlama:</b> %{customdata[4]:.0f}–%{customdata[5]:.0f} hari<br>"
-                    "<b>Total Pesanan:</b> %{customdata[6]:,.0f} order"
-                    "<extra></extra>"
-                ),
+                x=bridge_x,
+                y=bridge_y,
+                name="Proyeksi 6 Bulan",
+                mode="lines+markers",
+                line=dict(color=pal["accent"], width=2.5, dash="dash"),
+                marker=dict(size=6, symbol="diamond", color=pal["accent"]),
+                hovertemplate="Proyeksi: Rp %{y:,.0f}<extra></extra>",
             )
         )
 
-        # Garis batas target 10 hari
-        fig_sla.add_vline(
-            x=10,
-            line_dash="dash",
-            line_color="#E76F51",
-            annotation_text="Target Maks. 10 Hari",
+    fig_trend.update_layout(yaxis_title="Pendapatan Bersih (Rp)", xaxis_title="Bulan")
+    fig_trend = apply_kriyatrack_plotly_theme(fig_trend, hovermode="x unified", dark_mode=dark_mode, height=390)
+    render_plotly(fig_trend, key=f"kt_trend_{theme_tag}")
+    st.caption(f"Sumber proyeksi: {fc_source}")
+
+    c_left, c_right = st.columns([1.3, 1])
+    with c_left:
+        cat_monthly = (
+            df_filtered.groupby(["order_month", "category"], as_index=False)["net_product_revenue"]
+            .sum()
+            .sort_values("order_month")
+        )
+        fig_cat = go.Figure()
+        for cat in sorted(cat_monthly["category"].unique().tolist()):
+            sub = cat_monthly[cat_monthly["category"] == cat]
+            fig_cat.add_trace(
+                go.Bar(
+                    x=sub["order_month"],
+                    y=sub["net_product_revenue"],
+                    name=cat,
+                    hovertemplate="%{fullData.name}: Rp %{y:,.0f}<extra></extra>",
+                )
+            )
+        fig_cat.update_layout(barmode="stack", title="Komposisi Pendapatan per Kategori", yaxis_title="Rp")
+        fig_cat = apply_kriyatrack_plotly_theme(fig_cat, hovermode="x unified", dark_mode=dark_mode, height=340)
+        render_plotly(fig_cat, key=f"kt_cat_{theme_tag}")
+
+    with c_right:
+        fig_ord = go.Figure(
+            go.Bar(
+                x=monthly_df["order_month"],
+                y=monthly_df["orders"],
+                name="Pesanan Unik",
+                marker_color=pal["secondary"],
+                hovertemplate="Pesanan: %{y:,}<extra></extra>",
+            )
+        )
+        fig_ord.update_layout(title="Volume Pesanan Bulanan", yaxis_title="Jumlah Order")
+        fig_ord = apply_kriyatrack_plotly_theme(fig_ord, hovermode="x unified", dark_mode=dark_mode, height=340)
+        render_plotly(fig_ord, key=f"kt_ord_{theme_tag}")
+
+    st.download_button(
+        "Unduh Ringkasan Tren Bulanan (CSV)",
+        data=monthly_df.to_csv(index=False).encode("utf-8"),
+        file_name="kriyatrack_tren_bulanan.csv",
+        mime="text/csv",
+    )
+
+
+# ================= TAB 2: Produk Terlaris & Prioritas Stok =================
+elif active_tab == TAB_PRODUCT:
+    render_section_header(
+        "Analisis Pareto 80/20 & Prioritas Stok SKU",
+        "Identifikasi SKU kontributor utama omzet serta efektivitas diskon terhadap penjualan.",
+        icon_name="inventory_box",
+        dark_mode=dark_mode,
+    )
+
+    pareto_df = _cached_pareto(df_filtered)
+    top_pareto = pareto_df.head(15)
+
+    p1, p2 = st.columns([1.35, 1])
+    with p1:
+        fig_pareto = go.Figure()
+        fig_pareto.add_trace(
+            go.Bar(
+                x=top_pareto["SKU Induk"],
+                y=top_pareto["revenue"],
+                name="Pendapatan (Rp)",
+                marker_color=pal["secondary"],
+                hovertemplate="Omzet: Rp %{y:,.0f}<extra></extra>",
+            )
+        )
+        fig_pareto.add_trace(
+            go.Scatter(
+                x=top_pareto["SKU Induk"],
+                y=top_pareto["cum_pct"],
+                name="Kumulatif (%)",
+                mode="lines+markers",
+                yaxis="y2",
+                line=dict(color=pal["accent"], width=2.5),
+                hovertemplate="Kumulatif: %{y:.1f}%<extra></extra>",
+            )
+        )
+        fig_pareto.add_hline(
+            y=80,
+            yref="y2",
+            line_dash="dot",
+            line_color=pal["warning"],
+            annotation_text="Batas 80%",
             annotation_position="top right",
+            annotation_font_color=pal["warning"],
+        )
+        fig_pareto.update_layout(
+            title="Kurva Pareto SKU Induk (Top 15)",
+            yaxis=dict(title="Pendapatan (Rp)"),
+            yaxis2=dict(title="Kumulatif (%)", overlaying="y", side="right", range=[0, 108], showgrid=False),
+        )
+        fig_pareto = apply_kriyatrack_plotly_theme(fig_pareto, hovermode="x unified", dark_mode=dark_mode, height=390)
+        render_plotly(fig_pareto, key=f"kt_pareto_{theme_tag}")
+
+    with p2:
+        top_h = pareto_df.head(10).iloc[::-1]
+        fig_top_h = go.Figure(
+            go.Bar(
+                y=top_h["SKU Induk"],
+                x=top_h["qty"],
+                orientation="h",
+                marker_color=pal["primary"],
+                name="Unit Terjual",
+                hovertemplate="Terjual: %{x:,} unit<extra></extra>",
+            )
+        )
+        fig_top_h.update_layout(title="Top 10 SKU Berdasarkan Unit Terjual", xaxis_title="Unit Terjual")
+        fig_top_h = apply_kriyatrack_plotly_theme(fig_top_h, hovermode="y unified", dark_mode=dark_mode, height=390)
+        render_plotly(fig_top_h, key=f"kt_top_h_{theme_tag}")
+
+    # Efektivitas Diskon
+    disc_df = df_filtered.copy()
+    disc_df["disc_band"] = pd.cut(
+        disc_df["discount_rate"] * 100.0,
+        bins=[-0.01, 0.01, 5.0, 10.0, 15.0, 100.0],
+        labels=["0% (Tanpa Diskon)", "1–5%", "6–10%", "11–15%", ">15%"],
+    )
+    disc_summary = (
+        disc_df.groupby("disc_band", observed=False, as_index=False)
+        .agg(orders=("order_id", "nunique"), avg_rev=("net_product_revenue", "mean"), total_rev=("net_product_revenue", "sum"))
+    )
+    fig_disc = go.Figure(
+        go.Bar(
+            x=disc_summary["disc_band"].astype(str),
+            y=disc_summary["total_rev"],
+            marker_color=pal["accent"],
+            name="Total Pendapatan",
+            hovertemplate="Total: Rp %{y:,.0f}<extra></extra>",
+        )
+    )
+    fig_disc.update_layout(title="Efektivitas Tingkat Diskon terhadap Pendapatan", yaxis_title="Total Pendapatan (Rp)")
+    fig_disc = apply_kriyatrack_plotly_theme(fig_disc, hovermode="x unified", dark_mode=dark_mode, height=320)
+    render_plotly(fig_disc, key=f"kt_disc_{theme_tag}")
+
+    st.dataframe(
+        pareto_df.assign(
+            revenue=pareto_df["revenue"].round(0),
+            share_pct=pareto_df["share_pct"].round(2),
+            cum_pct=pareto_df["cum_pct"].round(2),
+            avg_discount=(pareto_df["avg_discount"] * 100.0).round(1),
+        ).rename(
+            columns={
+                "product_name": "Nama Produk",
+                "category": "Kategori",
+                "revenue": "Omzet (Rp)",
+                "qty": "Unit",
+                "orders": "Order",
+                "share_pct": "Porsi (%)",
+                "cum_pct": "Kumulatif (%)",
+                "avg_discount": "Rata-rata Diskon (%)",
+                "kelas_pareto": "Prioritas Stok",
+            }
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+
+# ================= TAB 3: Paket Bundling & Rekomendasi =====================
+elif active_tab == TAB_BUNDLE:
+    render_section_header(
+        "Persona Keranjang, Association Rules, & Simulator Bundling",
+        "Temukan pasangan produk potensial (Lift >= ambang) dan simulasikan rekomendasi lintas SKU.",
+        icon_name="sparkles",
+        dark_mode=dark_mode,
+    )
+
+    personas = _cached_personas(df_filtered)
+    pc1, pc2 = st.columns([1.1, 1.1])
+    with pc1:
+        fig_pers = go.Figure(
+            go.Bar(
+                y=personas["persona"].iloc[::-1],
+                x=personas["orders"].iloc[::-1],
+                orientation="h",
+                marker_color=pal["secondary"],
+                name="Jumlah Order",
+                hovertemplate="Order: %{x:,}<extra></extra>",
+            )
+        )
+        fig_pers.update_layout(title="Distribusi Persona Keranjang Belanja", xaxis_title="Jumlah Pesanan")
+        fig_pers = apply_kriyatrack_plotly_theme(fig_pers, hovermode="y unified", dark_mode=dark_mode, height=330)
+        render_plotly(fig_pers, key=f"kt_pers_{theme_tag}")
+
+    with pc2:
+        st.markdown(
+            f'<div class="kt-info-card" style="color:{pal["text"]};"><b>Ringkasan Nilai Rata-rata per Persona</b></div>',
+            unsafe_allow_html=True,
+        )
+        for _, prow in personas.iterrows():
+            st.markdown(
+                f'<div class="kt-info-card" style="padding:10px 14px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;">'
+                f'<div><div style="font-weight:600;font-size:0.86rem;color:{pal["text"]};">{prow["persona"]}</div>'
+                f'<div style="font-size:0.76rem;color:{pal["text_muted"]};">{int(prow["orders"])} order ({prow["share_pct"]:.1f}%)</div></div>'
+                f'<div style="font-weight:700;color:{pal["primary"]};font-size:0.90rem;">{fmt_rupiah(float(prow["avg_value"]))}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+    min_lift = st.slider(
+        "Ambang Minimum Lift Bundling",
+        min_value=1.0,
+        max_value=3.0,
+        value=1.2,
+        step=0.05,
+        key="min_lift_slider",
+    )
+    raw_rules = _cached_rules(df_filtered, ext_rules, min_lift=min_lift)
+    rules_filtered = filter_association_rules(raw_rules, filters, min_lift=min_lift)
+
+    r_left, r_right = st.columns([1.2, 1])
+    with r_left:
+        if rules_filtered.empty:
+            st.info("Belum ada pasangan bundling pada ambang Lift dan filter SKU saat ini. Coba turunkan ambang Lift.")
+        else:
+            top_rules = rules_filtered.head(10).iloc[::-1].copy()
+            top_rules["pair"] = top_rules["antecedents"] + " -> " + top_rules["consequents"]
+            fig_rules = go.Figure(
+                go.Bar(
+                    y=top_rules["pair"],
+                    x=top_rules["lift"],
+                    orientation="h",
+                    marker_color=pal["primary"],
+                    name="Lift",
+                    hovertemplate="Lift: %{x:.2f}x<extra></extra>",
+                )
+            )
+            fig_rules.update_layout(title="Top Pasangan Bundling (Lift)", xaxis_title="Skor Lift")
+            fig_rules = apply_kriyatrack_plotly_theme(fig_rules, hovermode="y unified", dark_mode=dark_mode, height=340)
+            render_plotly(fig_rules, key=f"kt_rules_{theme_tag}")
+
+    with r_right:
+        sku_list = sorted(df_filtered["SKU Induk"].dropna().astype(str).unique().tolist())
+        sku_name_map = df_filtered.groupby("SKU Induk")["product_name"].first().to_dict()
+        avg_price_map = (
+            df_filtered.assign(unit_est=df_filtered["net_product_revenue"] / df_filtered["quantity"].clip(lower=1))
+            .groupby("SKU Induk")["unit_est"]
+            .mean()
+            .to_dict()
+        )
+        chosen_sku = st.selectbox(
+            "Simulator Rekomendasi — Pilih SKU Utama",
+            options=sku_list,
+            key="chosen_sku_select",
         )
 
-        max_x_sla = float(sla_agg["max_hari"].max()) if not sla_agg.empty else 15.0
-        fig_sla.update_layout(
-            height=390,
-            margin=dict(l=10, r=25, t=35, b=20),
-            xaxis_title="Waktu Penyelesaian (Hari)",
-            yaxis_title="Kategori Produk",
-            xaxis=dict(range=[0, max_x_sla + 2.5], dtick=2),
-            hovermode="y unified",
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        )
-        st.plotly_chart(fig_sla, use_container_width=True)
+        def _ant_has_sku(val: str, target: str) -> bool:
+            tokens = {p.strip().lower() for p in str(val).split(",")}
+            return target.strip().lower() in tokens
 
-    st.divider()
-    st.subheader("10 Kota Tujuan Pengiriman Terbanyak & Rata-rata Waktu Tiba")
-    st.caption("Menampilkan wilayah tujuan pengiriman utama beserta rata-rata durasi pemrosesan hingga paket diterima pelanggan.")
-    city_agg = (
-        df_filtered.groupby("Kota/Kabupaten", as_index=False)
+        recs = rules_filtered[
+            rules_filtered["antecedents"].apply(lambda v: _ant_has_sku(v, chosen_sku))
+        ].head(5)
+
+        if recs.empty:
+            fallback_rules = _cached_rules(df_filtered, ext_rules, min_lift=1.0)
+            recs = fallback_rules[
+                fallback_rules["antecedents"].apply(lambda v: _ant_has_sku(v, chosen_sku))
+            ].head(4)
+
+        if recs.empty:
+            st.info(f"Belum ditemukan pasangan bundling kuat untuk {chosen_sku} pada rentang filter ini.")
+        else:
+            for _, rr in recs.iterrows():
+                con = str(rr["consequents"])
+                con_parts = [p.strip() for p in con.split(",") if p.strip()]
+                con_total = sum(float(avg_price_map.get(p, 0.0)) for p in con_parts)
+                est_bundle = (float(avg_price_map.get(chosen_sku, 0.0)) + con_total) * 0.95
+                st.markdown(
+                    f'<div class="kt-info-card" style="padding:11px 14px;margin-bottom:8px;color:{pal["text"]};">'
+                    f'<div style="font-weight:700;font-size:0.88rem;">{chosen_sku} + {con}</div>'
+                    f'<div style="font-size:0.78rem;color:{pal["text_muted"]};">{sku_name_map.get(con, con)}</div>'
+                    f'<div style="margin-top:6px;display:flex;gap:12px;font-size:0.78rem;">'
+                    f'<span>Lift: <b>{rr["lift"]:.2f}x</b></span>'
+                    f'<span>Conf: <b>{rr["confidence"]*100:.1f}%</b></span>'
+                    f'<span>Est. Bundle (-5%): <b>{fmt_rupiah(est_bundle)}</b></span>'
+                    f'</div></div>',
+                    unsafe_allow_html=True,
+                )
+
+    if not rules_filtered.empty:
+        st.dataframe(
+            rules_filtered.rename(
+                columns={
+                    "antecedents": "Produk Pemicu",
+                    "consequents": "Rekomendasi Pasangan",
+                    "support": "Support",
+                    "confidence": "Confidence",
+                    "lift": "Lift",
+                }
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+
+# ================= TAB 4: Status PO & Pengiriman ===========================
+elif active_tab == TAB_PO:
+    render_section_header(
+        "Pemantauan DP 50%, Loyalitas Repeat Buyer, & Lead Time PO",
+        "Kendali arus kas pre-order, retensi pelanggan, dan ketepatan waktu produksi/pengiriman.",
+        icon_name="truck",
+        dark_mode=dark_mode,
+    )
+
+    total_dp = float(df_filtered["dp_amount"].sum())
+    sisa_pelunasan = max(0.0, total_rev - total_dp)
+    avg_lead = float(df_filtered["order_lead_time_days"].mean())
+
+    s1, s2, s3 = st.columns(3)
+    with s1:
+        render_kpi_card("Estimasi DP 50% Terkumpul", fmt_rupiah(total_dp), delta="Pembayaran awal PO", icon_name="wallet", dark_mode=dark_mode)
+    with s2:
+        render_kpi_card("Estimasi Pelunasan 50%", fmt_rupiah(sisa_pelunasan), delta="Piutang saat kirim", icon_name="clock", dark_mode=dark_mode, delta_positive=False)
+    with s3:
+        render_kpi_card("Rata-rata Lead Time", f"{avg_lead:.1f} hari", delta="Order hingga kirim", icon_name="truck", dark_mode=dark_mode, delta_positive=avg_lead <= 10.0)
+
+    st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
+
+    po_l, po_r = st.columns([1.2, 1])
+    with po_l:
+        status_df = (
+            df_filtered.groupby("status", as_index=False)
+            .agg(orders=("order_id", "nunique"), dp_total=("dp_amount", "sum"), rev_total=("net_product_revenue", "sum"))
+            .sort_values("orders", ascending=False)
+        )
+        fig_status = go.Figure(
+            go.Bar(
+                x=status_df["status"],
+                y=status_df["orders"],
+                marker_color=pal["secondary"],
+                name="Pesanan",
+                hovertemplate="Order: %{y:,}<extra></extra>",
+            )
+        )
+        fig_status.update_layout(title="Distribusi Status Pesanan PO", yaxis_title="Jumlah Order")
+        fig_status = apply_kriyatrack_plotly_theme(fig_status, hovermode="x unified", dark_mode=dark_mode, height=340)
+        render_plotly(fig_status, key=f"kt_status_{theme_tag}")
+
+    with po_r:
+        buyer_orders = df_filtered.groupby(["buyer_id", "is_repeat_buyer"], as_index=False)["order_id"].nunique()
+        rep_summary = buyer_orders.groupby("is_repeat_buyer", as_index=False)["buyer_id"].nunique()
+        rep_summary["segment"] = rep_summary["is_repeat_buyer"].map({True: "Repeat Buyer", False: "Pembeli Baru"})
+        fig_rep = go.Figure(
+            go.Pie(
+                labels=rep_summary["segment"],
+                values=rep_summary["buyer_id"],
+                hole=0.58,
+                marker=dict(colors=[pal["primary"], pal["soft"]]),
+                hovertemplate="%{label}: %{value} pembeli (%{percent})<extra></extra>",
+            )
+        )
+        fig_rep.update_layout(title="Komposisi Repeat vs New Buyer")
+        fig_rep = apply_kriyatrack_plotly_theme(fig_rep, hovermode="closest", dark_mode=dark_mode, height=340)
+        render_plotly(fig_rep, key=f"kt_rep_{theme_tag}")
+
+    lt_l, lt_r = st.columns([1.15, 1])
+    with lt_l:
+        fig_lt = go.Figure(
+            go.Histogram(
+                x=df_filtered["order_lead_time_days"],
+                nbinsx=15,
+                marker_color=pal["accent"],
+                name="Distribusi Lead Time",
+                hovertemplate="Hari: %{x}<br>Item: %{y}<extra></extra>",
+            )
+        )
+        fig_lt.update_layout(title="Distribusi Lead Time Pengiriman (Hari)", xaxis_title="Hari", yaxis_title="Frekuensi")
+        fig_lt = apply_kriyatrack_plotly_theme(fig_lt, hovermode="x unified", dark_mode=dark_mode, height=340)
+        render_plotly(fig_lt, key=f"kt_lt_{theme_tag}")
+
+    with lt_r:
+        city_lt = (
+            df_filtered.groupby("city", as_index=False)
+            .agg(avg_lead=("order_lead_time_days", "mean"), orders=("order_id", "nunique"))
+            .sort_values("avg_lead", ascending=True)
+            .head(10)
+        )
+        fig_city = go.Figure(
+            go.Bar(
+                y=city_lt["city"],
+                x=city_lt["avg_lead"],
+                orientation="h",
+                marker_color=pal["primary"],
+                name="Rata-rata Hari",
+                hovertemplate="Lead time: %{x:.1f} hari<extra></extra>",
+            )
+        )
+        fig_city.update_layout(title="Rata-rata Lead Time per Kota", xaxis_title="Hari")
+        fig_city = apply_kriyatrack_plotly_theme(fig_city, hovermode="y unified", dark_mode=dark_mode, height=340)
+        render_plotly(fig_city, key=f"kt_city_{theme_tag}")
+
+    po_recap = (
+        df_filtered.groupby("open_po_session", as_index=False)
         .agg(
-            jumlah_order=("No. Pesanan", "nunique"),
-            pendapatan=("net_product_revenue", "sum"),
-            rata_lead_time=("order_lead_time_days", "mean"),
+            orders=("order_id", "nunique"),
+            gross_rev=("net_product_revenue", "sum"),
+            dp_50=("dp_amount", "sum"),
+            avg_lead=("order_lead_time_days", "mean"),
         )
-        .sort_values("jumlah_order", ascending=False)
-        .head(10)
-        .sort_values("jumlah_order", ascending=True)
+        .sort_values("open_po_session", ascending=False)
     )
-    max_city_ord = int(city_agg["jumlah_order"].max()) if not city_agg.empty else 1
-    city_agg["label_bar"] = city_agg.apply(
-        lambda r: f"{int(r['jumlah_order'])} order ({r['rata_lead_time']:.1f} hari)", axis=1
+    po_recap["sisa_pelunasan"] = (po_recap["gross_rev"] - po_recap["dp_50"]).clip(lower=0.0)
+    po_recap["avg_lead"] = po_recap["avg_lead"].round(1)
+
+    st.dataframe(
+        po_recap.rename(
+            columns={
+                "open_po_session": "Sesi Open PO",
+                "orders": "Jumlah Order",
+                "gross_rev": "Total Nilai (Rp)",
+                "dp_50": "DP 50% (Rp)",
+                "sisa_pelunasan": "Sisa Pelunasan (Rp)",
+                "avg_lead": "Rata-rata Lead Time (Hari)",
+            }
+        ),
+        use_container_width=True,
+        hide_index=True,
     )
-    fig_city = px.bar(
-        city_agg,
-        x="jumlah_order",
-        y="Kota/Kabupaten",
-        orientation="h",
-        color="rata_lead_time",
-        text="label_bar",
-        color_continuous_scale="Tealgrn",
-        labels={
-            "Kota/Kabupaten": "Kota / Kabupaten Tujuan",
-            "jumlah_order": "Jumlah Pesanan",
-            "rata_lead_time": "Rata-rata Waktu Tiba (Hari)",
-        },
+
+    st.download_button(
+        "Unduh Rekap Sesi PO (CSV)",
+        data=po_recap.to_csv(index=False).encode("utf-8"),
+        file_name="kriyatrack_rekap_po.csv",
+        mime="text/csv",
     )
-    fig_city.update_traces(textposition="outside", cliponaxis=False)
-    fig_city.update_layout(
-        height=390,
-        margin=dict(l=20, r=90, t=20, b=20),
-        xaxis=dict(range=[0, max_city_ord * 1.28]),
-    )
-    st.plotly_chart(fig_city, use_container_width=True)
